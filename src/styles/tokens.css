@@ -1,0 +1,30 @@
+:root {
+  --bg: #0f1115;
+  --surface: #181b22;
+  --surface-2: #222631;
+  --border: #2e3442;
+  --text: #eef1f6;
+  --muted: #98a2b3;
+  --accent: #4f8cff;
+  --ok: #2ecc71;
+  --warn: #f5a623;
+  --err: #ff5c5c;
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-pill: 999px;
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --touch-min: 48px;
+  --nav-height: 56px;
+
+  /* Шкала z-index (§5 ТЗ) */
+  --z-content: 0;
+  --z-panels: 10;
+  --z-nav: 20;
+  --z-overlay: 30;
+  --z-toast: 40;
+  --z-modal: 50;
+}

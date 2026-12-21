@@ -1,0 +1,222 @@
+export type ProfileId = 'universal' | 'radio';
+export type AnalysisMode = 'collage' | 'single';
+export type ItemStatus =
+  | 'скан'
+  | 'шортлист'
+  | 'куплено'
+  | 'в ремонте'
+  | 'готово'
+  | 'продано'
+  | 'мимо';
+export type ItemBranch = 'флип' | 'реставрация' | 'bt-апгрейд' | 'мимо' | null;
+export type Verdict = 'присмотреться' | 'мимо' | 'не уверен';
+export type CallKind = 'analyze' | 'ask';
+export type OutboxStatus = 'pending' | 'inflight' | 'done' | 'error';
+
+export interface AnalyzedItemBase {
+  index: number;
+  name: string;
+  model?: string | null;
+  year_estimate?: string | null;
+  check_30s?: string[];
+  verdict: Verdict;
+  spoken_summary: string;
+  confidence: number;
+  [key: string]: unknown;
+}
+
+export interface AnalysisEnvelope {
+  items: AnalyzedItemBase[];
+  overall: string | null;
+}
+
+export interface ParsedAnalysis {
+  ok: boolean;
+  partial: boolean;
+  envelope: AnalysisEnvelope | null;
+  items: AnalyzedItemBase[];
+  overall: string | null;
+  raw: string;
+  issues: string[];
+}
+
+export interface ItemAnalysis {
+  profile: ProfileId;
+  model: string;
+  parsed: AnalyzedItemBase | null;
+  raw: string;
+  confidence: number | null;
+  verdict: Verdict | null;
+  createdAt: number;
+}
+
+export interface RepairPart {
+  name: string;
+  source: 'купить' | 'печать' | 'донор';
+  costRub: number;
+}
+
+export interface Item {
+  id: string;
+  createdAt: number;
+  updatedAt: number;
+  title: string;
+  category: string;
+  tags: string[];
+  status: ItemStatus;
+  branch: ItemBranch;
+  batchId: string | null;
+  batchIndex: number | null;
+  photoIds: string[];
+  analysis: ItemAnalysis | null;
+  purchase: { priceRub: number; date: string; place: string } | null;
+  repair: { plan: string[]; parts: RepairPart[]; hours: number } | null;
+  sale: { targetRub: number; actualRub: number; date: string; channel: string } | null;
+  voiceNotes: { text: string; createdAt: number }[];
+}
+
+export interface Photo {
+  id: string;
+  blob: Blob;
+  width: number;
+  height: number;
+  sizeBytes: number;
+  createdAt: number;
+}
+
+export interface CacheEntry {
+  key: string;
+  value: string;
+  createdAt: number;
+}
+
+export interface OutboxEntry {
+  id: string;
+  type: CallKind;
+  payload: unknown;
+  status: OutboxStatus;
+  retries: number;
+  nextTryAt: number;
+  createdAt: number;
+}
+
+export interface CallLog {
+  id: string;
+  ts: number;
+  kind: CallKind;
+  profile: ProfileId | 'qa';
+  model: string;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  reasoningTokens: number | null;
+  latencyMs: number;
+  ok: boolean;
+  error: string | null;
+  cached: boolean;
+}
+
+export interface SettingRecord {
+  key: string;
+  value: unknown;
+}
+
+export interface PromptsConfig {
+  universal: string;
+  radio: string;
+  qa: string;
+}
+
+export interface AppSettings {
+  baseUrl: string;
+  apiKey: string;
+  models: {
+    universal: string;
+    radio: string;
+    qa: string;
+  };
+  statsSummaryPath: string;
+  statsListPath: string;
+  analysisMode: AnalysisMode;
+  maxFrames: number;
+  dailyQuota: number;
+  quotaWarnPct: number;
+  prompts: PromptsConfig;
+  mockMode: boolean;
+  ttsVoice: string;
+  ttsRate: number;
+  autoSpeak: boolean;
+}
+
+export interface GatewayModelInfo {
+  id: string;
+  maxCompletionTokens: number | null;
+  supportsVision: boolean;
+}
+
+export interface TokenUsage {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  total_tokens?: number;
+  completion_tokens_details?: {
+    reasoning_tokens?: number;
+  };
+}
+
+export interface GatewayChatResult {
+  content: string | null;
+  usage: TokenUsage | null;
+  latencyMs: number;
+  model: string;
+  finishReason: string | null;
+  reasoningExhausted: boolean;
+}
+
+export interface KodikUsagePoint {
+  date: string;
+  requests: number;
+  tokens_in: number;
+  tokens_out: number;
+  cost_rub_exact: string;
+}
+
+export interface KodikUsageSummary {
+  from: string;
+  to: string;
+  granularity: string;
+  points: KodikUsagePoint[];
+  totals: {
+    cost_rub_exact: string;
+    requests: number;
+    tokens_in: number;
+    tokens_out: number;
+  };
+}
+
+export interface KodikUsageItem {
+  id: string;
+  timestamp: string;
+  model_id: string;
+  status: string;
+  input_tokens: number;
+  output_tokens: number;
+  reasoning_tokens?: number;
+  cached_tokens?: number;
+  total_tokens: number;
+  duration_ms: number;
+  cost_rub_exact: string;
+  request_id: string;
+  error_code: string | null;
+}
+
+export type RouteName = 'camera' | 'journal' | 'gateway' | 'settings' | 'item';
+
+export interface Route {
+  name: RouteName;
+  itemId?: string;
+}
+
+export interface ToastItem {
+  id: string;
+  text: string;
+  kind: 'info' | 'ok' | 'err';
+}

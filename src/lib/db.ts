@@ -1,0 +1,91 @@
+import Dexie, { type Table } from 'dexie';
+import type {
+  AppSettings,
+  CacheEntry,
+  CallLog,
+  Item,
+  OutboxEntry,
+  Photo,
+  SettingRecord
+} from '../types';
+import { DEFAULT_PROMPTS } from './prompts';
+
+export const DEFAULT_BASE_URL = 'https://api.kodikrouter.ru/v1';
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  baseUrl: DEFAULT_BASE_URL,
+  apiKey: '',
+  models: {
+    universal: '',
+    radio: '',
+    qa: ''
+  },
+  statsSummaryPath: '/usage/me/summary',
+  statsListPath: '/usage/me',
+  analysisMode: 'collage',
+  maxFrames: 4,
+  dailyQuota: 20,
+  quotaWarnPct: 80,
+  prompts: { ...DEFAULT_PROMPTS },
+  mockMode: false,
+  ttsVoice: '',
+  ttsRate: 1.0,
+  autoSpeak: true
+};
+
+export class SkopDatabase extends Dexie {
+  items!: Table<Item, string>;
+  photos!: Table<Photo, string>;
+  cache!: Table<CacheEntry, string>;
+  outbox!: Table<OutboxEntry, string>;
+  calls!: Table<CallLog, string>;
+  settings!: Table<SettingRecord, string>;
+
+  constructor() {
+    super('skop_db');
+    this.version(1).stores({
+      items: 'id, createdAt, updatedAt, status, branch, batchId',
+      photos: 'id, createdAt',
+      cache: 'key, createdAt',
+      outbox: 'id, status, nextTryAt, createdAt',
+      calls: 'id, ts, kind, profile, ok, cached',
+      settings: 'key'
+    });
+  }
+}
+
+export const db = new SkopDatabase();
+
+const SETTINGS_KEY = 'app_settings';
+
+export async function loadSettings(): Promise<AppSettings> {
+  const row = await db.settings.get(SETTINGS_KEY);
+  const raw = (row?.value ?? {}) as Partial<AppSettings>;
+  return {
+    ...DEFAULT_SETTINGS,
+    ...raw,
+    models: {
+      ...DEFAULT_SETTINGS.models,
+      ...(raw.models ?? {})
+    },
+    prompts: {
+      ...DEFAULT_PROMPTS,
+      ...(raw.prompts ?? {})
+    }
+  };
+}
+
+export async function saveSettings(next: AppSettings): Promise<void> {
+  await db.settings.put({ key: SETTINGS_KEY, value: next });
+}
+
+export async function ensurePersistentStorage(): Promise<boolean> {
+  try {
+    if (navigator.storage?.persist) {
+      return await navigator.storage.persist();
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}

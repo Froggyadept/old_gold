@@ -1,0 +1,123 @@
+import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
+import { registerSW } from 'virtual:pwa-register';
+import type { AppSettings, Route, ToastItem } from './types';
+import { parseHash } from './router';
+import { DEFAULT_SETTINGS, ensurePersistentStorage, loadSettings, saveSettings } from './lib/db';
+import { BottomNav } from './components/BottomNav';
+import { ToastStack } from './components/Toast';
+import { CameraScreen } from './screens/CameraScreen';
+import { JournalScreen } from './screens/JournalScreen';
+import { GatewayScreen } from './screens/GatewayScreen';
+import { SettingsScreen } from './screens/SettingsScreen';
+import { ItemScreen } from './screens/ItemScreen';
+
+export function App() {
+  const [route, setRoute] = useState<Route>(() => parseHash(window.location.hash));
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [ready, setReady] = useState(false);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [needRefresh, setNeedRefresh] = useState(false);
+  const updateSwRef = useRef<((reloadPage?: boolean) => Promise<void>) | null>(null);
+
+  const pushToast = useCallback((text: string, kind: 'info' | 'ok' | 'err' = 'info') => {
+    const id = crypto.randomUUID();
+    setToasts((prev) => [...prev.slice(-2), { id, text, kind }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3600);
+  }, []);
+
+  useEffect(() => {
+    const onHash = () => setRoute(parseHash(window.location.hash));
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      await ensurePersistentStorage();
+      const loaded = await loadSettings();
+      if (alive) {
+        setSettings(loaded);
+        setReady(true);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    updateSwRef.current = registerSW({
+      onNeedRefresh() {
+        setNeedRefresh(true);
+      }
+    });
+  }, []);
+
+  const handleSaveSettings = useCallback(
+    (next: AppSettings) => {
+      setSettings(next);
+      saveSettings(next).catch(() => {
+        pushToast('Не удалось сохранить настройки', 'err');
+      });
+    },
+    [pushToast]
+  );
+
+  const handleCheckUpdate = useCallback(() => {
+    if (needRefresh && updateSwRef.current) {
+      void updateSwRef.current(true);
+      return;
+    }
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker
+        .getRegistration()
+        .then((reg) => reg?.update())
+        .then(() => pushToast('Проверка обновления выполнена', 'info'))
+        .catch(() => pushToast('Не удалось проверить обновление', 'err'));
+    } else {
+      pushToast('Service Worker недоступен', 'info');
+    }
+  }, [needRefresh, pushToast]);
+
+  return (
+    <div class="app-shell">
+      <ToastStack items={toasts} />
+      <div class="screen" style={{ gridTemplateRows: needRefresh ? 'auto 1fr' : '1fr' }}>
+        {needRefresh && (
+          <div class="update-banner">
+            <span>Доступна новая версия</span>
+            <button
+              type="button"
+              class="btn primary"
+              onClick={() => void updateSwRef.current?.(true)}
+            >
+              Обновить
+            </button>
+          </div>
+        )}
+        {!ready ? (
+          <div class="empty-state">Загрузка настроек…</div>
+        ) : route.name === 'camera' ? (
+          <CameraScreen />
+        ) : route.name === 'journal' ? (
+          <JournalScreen />
+        ) : route.name === 'gateway' ? (
+          <GatewayScreen />
+        ) : route.name === 'settings' ? (
+          <SettingsScreen
+            settings={settings}
+            onSave={handleSaveSettings}
+            onToast={pushToast}
+            onCheckUpdate={handleCheckUpdate}
+          />
+        ) : (
+          <ItemScreen itemId={route.itemId} />
+        )}
+      </div>
+      <BottomNav active={route.name} />
+    </div>
+  );
+}
