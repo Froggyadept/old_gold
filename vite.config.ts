@@ -23,13 +23,18 @@ export default defineConfig(({ mode }) => {
           theme_color: '#0f1115',
           start_url: base,
           scope: base,
+          // Android Chrome требует растровую иконку ≥192 px, иначе пункт
+          // «Установить приложение» не появляется — PNG обязательны.
           icons: [
+            { src: 'icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+            { src: 'icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
             {
-              src: 'icons/icon.svg',
-              sizes: 'any',
-              type: 'image/svg+xml',
-              purpose: 'any maskable'
-            }
+              src: 'icons/icon-maskable-512.png',
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'maskable'
+            },
+            { src: 'icons/icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any' }
           ]
         },
         workbox: {
