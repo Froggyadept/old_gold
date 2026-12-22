@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import type { AppSettings, GatewayModelInfo, ProfileId } from '../types';
+import type { AppSettings, GatewayModelInfo, ModelView, ProfileId } from '../types';
 import { DEFAULT_PROMPTS } from '../lib/prompts';
 import { fetchModels, testConnection } from '../lib/gateway';
 import { estimateScanCost, formatPricePer1m, formatScanCost, isExpensive } from '../lib/pricing';
+import { MODEL_VIEW_OPTIONS, filterModels, isFree } from '../lib/models';
 import {
   clearOldScans,
   countOldScans,
@@ -31,6 +32,19 @@ interface Props {
 
 type ModelTarget = ProfileId | 'qa';
 
+/** Пустой универсальный слот → предлагаем заполнить именно его. */
+function defaultSlot(settings: AppSettings): ModelTarget {
+  if (!settings.models.universal) return 'universal';
+  if (!settings.models.radio) return 'radio';
+  return 'qa';
+}
+
+/** Модели из каталога, который уже запомнен в настройках (после перезапуска). */
+function catalogModels(settings: AppSettings): GatewayModelInfo[] {
+  const catalog = settings.modelCatalog ?? {};
+  return Object.values(catalog).sort((a, b) => a.id.localeCompare(b.id));
+}
+
 function formatMb(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 МБ';
   const mb = bytes / 1048576;
@@ -56,9 +70,10 @@ function ModelPrice({ model, usdToRub }: { model: GatewayModelInfo; usdToRub: nu
 export function SettingsScreen({ settings, onSave, onToast, onCheckUpdate }: Props) {
   const [showKey, setShowKey] = useState(false);
   const [models, setModels] = useState<GatewayModelInfo[]>([]);
+  const [modelView, setModelView] = useState<ModelView>(settings.modelView ?? 'recommended');
   const [loadingModels, setLoadingModels] = useState(false);
   const [modelFilter, setModelFilter] = useState('');
-  const [targetSlot, setTargetSlot] = useState<ModelTarget>('universal');
+  const [targetSlot, setTargetSlot] = useState<ModelTarget>(() => defaultSlot(settings));
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<string>('');
   const [storage, setStorage] = useState<StorageReport | null>(null);
@@ -215,10 +230,54 @@ export function SettingsScreen({ settings, onSave, onToast, onCheckUpdate }: Pro
     }
   };
 
-  const filteredModels = useMemo(() => {
-    const q = modelFilter.trim().toLowerCase();
-    return models.filter((m) => !q || m.id.toLowerCase().includes(q)).slice(0, 80);
-  }, [models, modelFilter]);
+  /** Каталог из этой сессии или запомненный в настройках — чтобы список
+   *  не исчезал после перезапуска и не требовал качать 900 моделей заново. */
+  const modelList = useMemo(
+    () => (models.length > 0 ? models : catalogModels(settings)),
+    [models, settings]
+  );
+
+  const shown = useMemo(
+    () =>
+      filterModels(modelList, {
+        view: modelView,
+        query: modelFilter,
+        favorites: settings.modelFavorites,
+        usdToRub: settings.usdToRub,
+        assigned: settings.models,
+        limit: 120
+      }),
+    [modelList, modelView, modelFilter, settings.modelFavorites, settings.usdToRub, settings.models]
+  );
+
+  const assignModel = (model: GatewayModelInfo) => {
+    updateModel(targetSlot, model.id);
+    const estimate = estimateScanCost(model, 1);
+    const costRub = (estimate?.amount ?? 0) * (settings.usdToRub || 95);
+    const priceNote = estimate ? `, разбор ${formatScanCost(estimate, settings.usdToRub)}` : '';
+    if (!model.supportsVision && targetSlot !== 'qa') {
+      onToast(
+        `${model.id} → ${targetSlot}: у модели нет поддержки фото, разбор снимка может не работать${priceNote}`,
+        'err'
+      );
+    } else if (isExpensive(costRub, 5)) {
+      onToast(`${model.id} → ${targetSlot}: дорогая модель${priceNote}`, 'err');
+    } else {
+      onToast(`Назначена ${model.id} → ${targetSlot}${priceNote}`, 'ok');
+    }
+  };
+
+  const toggleFavorite = (id: string) => {
+    const favorites = settings.modelFavorites.includes(id)
+      ? settings.modelFavorites.filter((value) => value !== id)
+      : [...settings.modelFavorites, id];
+    onSave({ ...settings, modelFavorites: favorites });
+  };
+
+  const selectModelView = (view: ModelView) => {
+    setModelView(view);
+    onSave({ ...settings, modelView: view });
+  };
 
   const update = <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
     onSave({ ...settings, [key]: value });
@@ -401,53 +460,95 @@ export function SettingsScreen({ settings, onSave, onToast, onCheckUpdate }: Pro
               {loadingModels ? 'Загрузка…' : 'Загрузить список моделей'}
             </button>
 
-            {models.length > 0 && (
+            {modelList.length > 0 && (
               <>
                 <input
                   type="text"
                   value={modelFilter}
                   onInput={(e) => setModelFilter(e.currentTarget.value)}
                   placeholder="Поиск по каталогу моделей…"
+                  aria-label="Поиск по каталогу моделей"
                 />
-                <div class="models-list">
-                  {filteredModels.map((m) => (
+
+                {/* Каталог на ~900 моделей: виды отбирают то, что годится на
+                    барахолке, чтобы не листать генераторы картинок. */}
+                <div class="model-views" role="group" aria-label="Вид каталога">
+                  {MODEL_VIEW_OPTIONS.map((option) => (
                     <button
-                      key={m.id}
+                      key={option.value}
                       type="button"
-                      class="model-row"
-                      onClick={() => {
-                        updateModel(targetSlot, m.id);
-                        const costRub = (estimateScanCost(m, 1)?.amount ?? 0) * (settings.usdToRub || 95);
-                        const priceNote = costRub > 0 ? `, разбор ${formatScanCost(estimateScanCost(m, 1), settings.usdToRub)}` : '';
-                        if (!m.supportsVision && targetSlot !== 'qa') {
-                          onToast(
-                            `${m.id} → ${targetSlot}: у модели нет пометки vision, фото могут не разбираться${priceNote}`,
-                            'err'
-                          );
-                        } else if (isExpensive(costRub, 5)) {
-                          onToast(
-                            `${m.id} → ${targetSlot}: дорогая модель${priceNote}`,
-                            'err'
-                          );
-                        } else {
-                          onToast(`Назначена ${m.id} → ${targetSlot}${priceNote}`, 'ok');
-                        }
-                      }}
+                      class={`view-chip ${modelView === option.value ? 'active' : ''}`}
+                      aria-pressed={modelView === option.value}
+                      title={option.hint}
+                      onClick={() => selectModelView(option.value)}
                     >
-                      <span class="model-row-id">{m.id}</span>
-                      <span class="model-row-meta">
-                        {[
-                          m.supportsVision ? 'vision' : 'без фото',
-                          m.supportsReasoning ? 'reasoning' : '',
-                          m.maxCompletionTokens ? `max ${m.maxCompletionTokens}` : ''
-                        ]
-                          .filter(Boolean)
-                          .join(' · ') || 'выбрать'}
-                      </span>
-                      <ModelPrice model={m} usdToRub={settings.usdToRub} />
+                      {option.label}
                     </button>
                   ))}
                 </div>
+
+                <p class="hint">
+                  {shown.total === 0
+                    ? 'Ничего не нашлось — сбрось поиск или открой «Весь каталог».'
+                    : `Показано ${shown.visible.length} из ${shown.matched}` +
+                      (shown.hidden > 0 ? `, скрыто ${shown.hidden} по этому виду` : '')}
+                  {' · '}
+                  {shown.visionCount} с поддержкой фото
+                </p>
+
+                {shown.visible.length > 0 && (
+                  <div class="models-list">
+                    {shown.visible.map((m) => {
+                      const estimate = estimateScanCost(m, 1);
+                      const costRub = (estimate?.amount ?? 0) * (settings.usdToRub || 95);
+                      const favorite = settings.modelFavorites.includes(m.id);
+                      const assignedHere = settings.models[targetSlot] === m.id;
+                      return (
+                        <div
+                          key={m.id}
+                          class={`model-card ${assignedHere ? 'assigned' : ''} ${
+                            favorite ? 'favorite' : ''
+                          }`}
+                        >
+                          <div class="model-card-id" title={m.id}>
+                            {m.id}
+                          </div>
+                          <div class="model-card-price">
+                            <ModelPrice model={m} usdToRub={settings.usdToRub} />
+                          </div>
+                          <div class="model-card-tags">
+                            {[
+                              m.supportsVision ? 'фото' : 'без фото',
+                              m.supportsReasoning ? 'думает' : '',
+                              isFree(m) ? 'бесплатно' : ''
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </div>
+                          {costRub > 5 && <span class="model-card-flag">дорого</span>}
+                          <div class="model-card-actions">
+                            <button
+                              type="button"
+                              class={`btn small ${assignedHere ? 'primary' : ''}`}
+                              onClick={() => assignModel(m)}
+                            >
+                              {assignedHere ? 'Назначена' : 'Назначить'}
+                            </button>
+                            <button
+                              type="button"
+                              class="btn small"
+                              aria-label={favorite ? 'Убрать из любимых' : 'В любимые'}
+                              aria-pressed={favorite}
+                              onClick={() => toggleFavorite(m.id)}
+                            >
+                              {favorite ? '★' : '☆'}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </>
             )}
 
@@ -559,6 +660,21 @@ export function SettingsScreen({ settings, onSave, onToast, onCheckUpdate }: Pro
                 onChange={(e) => update('mockMode', e.currentTarget.checked)}
               />
             </label>
+
+            {/* M6: снимок делается в момент нажатия ПТТ — ловится нужный ракурс. */}
+            <label class="field-inline">
+              <span>Снимок кадра в момент нажатия «Держи и говори»</span>
+              <input
+                type="checkbox"
+                checked={settings.captureOnPress}
+                onChange={(e) => update('captureOnPress', e.currentTarget.checked)}
+              />
+            </label>
+            <p class="hint">
+              Включено: кадр для запроса снимается сразу при нажатии на круглую кнопку, пока ты
+              говоришь — в модель уйдёт тот ракурс, который был виден. Выключено: кадр снимается в
+              момент отпускания.
+            </p>
 
             <label class="field">
               <span class="field-label">Промпт «Универсальный»</span>
@@ -765,7 +881,7 @@ export function SettingsScreen({ settings, onSave, onToast, onCheckUpdate }: Pro
             </div>
 
             <p class="hint">
-              Версия 0.1.0 · этап M5. Обновления приходят через «Проверить обновление».
+              Версия 0.1.0 · этап M6. Обновления приходят через «Проверить обновление».
             </p>
             <button type="button" class="btn" onClick={onCheckUpdate}>
               Проверить обновление

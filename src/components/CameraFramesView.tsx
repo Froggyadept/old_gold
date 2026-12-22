@@ -17,6 +17,8 @@ interface Props {
   onLive: () => void;
   onLimitReached: () => void;
   onTooSmall: () => void;
+  /** Полоса бейджей (квота, офлайн, очередь). */
+  badges?: ComponentChildren;
   /** Нижняя строка [Заново] (ПТТ) [Разобрать (N)]. */
   voiceControls: ComponentChildren;
 }
@@ -37,6 +39,7 @@ export function CameraFramesView({
   onLive,
   onLimitReached,
   onTooSmall,
+  badges,
   voiceControls
 }: Props) {
   const counter = frames.length;
@@ -46,6 +49,7 @@ export function CameraFramesView({
         <button type="button" class="btn icon" onClick={onLive}>
           ← Назад
         </button>
+        {badges}
         <span class="badge">
           Рамок: {counter} / {maxFrames}
         </span>

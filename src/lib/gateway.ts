@@ -186,7 +186,7 @@ export function buildMockAnalysisJson(profile: ProfileId, count: number): string
   });
 }
 
-async function logCall(entry: {
+export async function logCall(entry: {
   kind: CallKind;
   profile: ProfileId | 'qa';
   model: string;

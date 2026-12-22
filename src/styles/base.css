@@ -41,6 +41,13 @@ body,
   z-index: var(--z-content);
 }
 
+/* Обёртка .screen в App содержит ровно один экран. Общее правило выше
+   рассчитано на «шапка + контент», поэтому у обёртки второй 1fr-ряд оставался
+   пустым и снизу появлялась дыра (на камере — в треть экрана). */
+.app-shell > .screen {
+  grid-template-rows: minmax(0, 1fr);
+}
+
 .screen-header {
   display: flex;
   align-items: center;
@@ -394,60 +401,134 @@ textarea:focus {
 .models-list {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
-  max-height: min(60dvh, 30rem);
+  gap: var(--space-2);
+  max-height: min(64dvh, 34rem);
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
 }
 
-.model-row {
+/* Виды каталога (M6): рекомендованные, с фото, до рубля, весь каталог. */
+.model-views {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  min-height: 44px;
-  padding: 0.4rem 0.65rem;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.view-chip {
+  min-height: 36px;
+  padding: 0.25rem 0.7rem;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.view-chip.active {
+  border-color: var(--accent);
+  background: rgba(79, 140, 255, 0.18);
+  color: var(--accent);
+}
+
+/* Карточка модели: id, цена крупно, теги и кнопки. Раньше цена была
+   последней строкой мелким шрифтом и на телефоне читалась плохо. */
+.model-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'id      flag'
+    'price   price'
+    'tags    tags'
+    'actions actions';
+  gap: 2px var(--space-2);
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--surface-2);
-  color: var(--text);
+  min-width: 0;
+}
+
+.model-card.assigned {
+  border-left-color: var(--accent);
+  background: rgba(79, 140, 255, 0.1);
+}
+
+.model-card.favorite {
+  border-left-color: var(--ok);
+}
+
+.model-card-id {
+  grid-area: id;
   font-family: ui-monospace, monospace;
-  font-size: 0.78rem;
-  cursor: pointer;
-  text-align: left;
+  font-size: 0.82rem;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
   min-width: 0;
 }
 
-.model-row-id {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.model-card-price {
+  grid-area: price;
   min-width: 0;
 }
 
-/* Список моделей трёхстрочный: id, теги, цена. Цена важна, чтобы не
-   назначить случайно сверхдорогую модель. */
-.model-row {
-  flex-wrap: wrap;
-}
-
-.model-row-price {
-  flex-basis: 100%;
-  font-family: inherit;
-  color: var(--muted);
-  font-size: 0.7rem;
-}
-
-.model-row-price.expensive {
-  color: var(--err);
-  font-weight: 600;
-}
-
-.model-row-meta {
-  flex-shrink: 0;
-  color: var(--accent);
+.model-card-tags {
+  grid-area: tags;
   font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.model-card-flag {
+  grid-area: flag;
+  align-self: start;
+  justify-self: end;
+  padding: 0 0.4rem;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 92, 92, 0.16);
+  color: var(--err);
+  font-size: 0.66rem;
+  font-weight: 700;
+}
+
+.model-card-actions {
+  grid-area: actions;
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+
+.model-card-actions .btn {
+  flex: 1 1 auto;
+}
+
+.model-card-actions .btn:last-child {
+  flex: 0 0 auto;
+  min-width: var(--touch-min);
+}
+
+.btn.small {
+  min-height: 40px;
+  font-size: 0.82rem;
+  padding: 0.3rem 0.7rem;
+}
+
+/* Цена модели: было 0.7rem и серым — на телефоне не читалось. */
+.model-card-price .model-row-price {
+  display: block;
+  flex-basis: auto;
+  font-size: 0.84rem;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.model-card-price .model-row-price.expensive {
+  color: var(--err);
+  font-weight: 700;
 }
 
 /* Выбор файла (импорт журнала): нативный input мал для пальца,

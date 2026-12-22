@@ -38,7 +38,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   askWithPhoto: false,
   ttsVoice: '',
   ttsRate: 1.0,
-  autoSpeak: true
+  autoSpeak: true,
+  captureOnPress: true,
+  modelFavorites: [],
+  modelView: 'recommended'
 };
 
 export class SkopDatabase extends Dexie {
@@ -63,12 +66,14 @@ export class SkopDatabase extends Dexie {
     this.version(2).stores({
       meta: 'key'
     });
-    this.version(3).stores({
+    // v4 (M6): индексы под журнал вызовов и очередь. Неиндексируемые поля
+    // (payload, lastError) хранятся как есть — схема их не ограничивает.
+    this.version(4).stores({
       items: 'id, createdAt, updatedAt, status, branch, batchId',
       photos: 'id, createdAt, frameId',
       meta: 'key',
       cache: 'key, createdAt',
-      outbox: 'id, status, nextTryAt, createdAt',
+      outbox: 'id, status, nextTryAt, createdAt, type',
       calls: 'id, ts, kind, profile, ok, cached',
       settings: 'key'
     });

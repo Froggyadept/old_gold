@@ -4,7 +4,11 @@ export function parseHash(hash: string): Route {
   const clean = hash.replace(/^#\/?/, '').trim();
   if (!clean || clean === 'camera') return { name: 'camera' };
   if (clean === 'journal') return { name: 'journal' };
-  if (clean === 'gateway') return { name: 'gateway' };
+  if (clean === 'gateway') return { name: 'gateway', tab: 'summary' };
+  if (clean.startsWith('gateway/')) {
+    const tab = decodeURIComponent(clean.slice('gateway/'.length));
+    return { name: 'gateway', tab: tab || 'summary' };
+  }
   if (clean === 'settings') return { name: 'settings' };
   if (clean.startsWith('item/')) {
     const id = decodeURIComponent(clean.slice(5));

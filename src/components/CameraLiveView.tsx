@@ -13,6 +13,10 @@ interface Props {
   onRetry: () => void;
   onVideoReady: () => void;
   onProfile: (next: ProfileId) => void;
+  /** Полоса бейджей (квота, офлайн, очередь) — над видоискателем. */
+  badges?: ComponentChildren;
+  /** Короткая подсказка о снимке по нажатию ПТТ. */
+  snapHint?: string | null;
   /** Строка управления: [Повторить] (ПТТ) [Кадр]. */
   controls: ComponentChildren;
 }
@@ -30,6 +34,8 @@ export function CameraLiveView({
   onRetry,
   onVideoReady,
   onProfile,
+  badges,
+  snapHint,
   controls
 }: Props) {
   return (
@@ -58,6 +64,8 @@ export function CameraLiveView({
         </div>
       </header>
 
+      {badges}
+
       <div class="camera-live">
         <div class="camera-stage">
           {error ? (
@@ -79,6 +87,7 @@ export function CameraLiveView({
             />
           )}
           {!error && !ready && <div class="camera-wait">Включаю камеру…</div>}
+          {snapHint && <div class="camera-snap-hint">{snapHint}</div>}
         </div>
 
         <div class="camera-profile" role="group" aria-label="Профиль разбора">

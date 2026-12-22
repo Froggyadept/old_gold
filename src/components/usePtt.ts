@@ -35,6 +35,16 @@ export interface UsePttOptions {
   speakAnswer: boolean;
   ttsRate: number;
   ttsVoice: string;
+  /**
+   * Возвращает текст причины, если нажатие сейчас невозможно (квота, нет
+   * камеры). Тогда ПТТ не начинает слушать и показывает тост.
+   */
+  canStart?: () => string | null;
+  /**
+   * Сразу в момент нажатия: на камере здесь делается снимок, чтобы в запрос
+   * ушёл именно тот ракурс, который был в видоискателе при нажатии.
+   */
+  onStart?: () => void;
 }
 
 const MIN_HOLD_MS = 400;
@@ -173,13 +183,21 @@ export function usePtt(options: UsePttOptions) {
       }
       if (state !== 'idle' && state !== 'error') return;
 
-      // Контекстное меню Android и выделение текста при долгом нажатии —
-      // гасим через CSS (touch-action/user-select) и preventDefault ниже.
+      const blocked = options.canStart?.();
+      if (blocked) {
+        options.onToast(blocked, 'err');
+        return;
+      }
+
+      // Нажатие не начинается: подсказываем текстовый ввод.
       if (!sttSupported()) {
         setTextFallback(true);
         options.onToast('Распознавание речи недоступно — впиши вопрос текстом', 'info');
         return;
       }
+
+      // Снимок делается именно здесь: ракурс ловится в момент нажатия.
+      options.onStart?.();
 
       startAtRef.current = Date.now();
       startYRef.current = event.clientY;

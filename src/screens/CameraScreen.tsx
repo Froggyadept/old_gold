@@ -3,6 +3,7 @@ import type { AppSettings, CameraFrame, FrozenShot, ProfileId } from '../types';
 import { CameraLiveView } from '../components/CameraLiveView';
 import { CameraFramesView } from '../components/CameraFramesView';
 import { CameraControls } from '../components/CameraControls';
+import { CameraBadges } from '../components/CameraBadges';
 import { usePtt } from '../components/usePtt';
 import { frameNumber } from '../lib/crop';
 import {
@@ -18,6 +19,8 @@ import {
 import { db } from '../lib/db';
 import { scanFromCamera, type CameraResult } from '../lib/cameraScan';
 import { buildAnalysisSpeech, queueResultSpeech } from '../lib/voice';
+import { quotaBlockedMessage, quotaNow, quotaWarnMessage, quotaState } from '../lib/quota';
+import { queueCount } from '../lib/outbox';
 import { navigate } from '../router';
 import type { AnalysisMode } from '../types';
 
@@ -36,6 +39,8 @@ export function CameraScreen({ settings, onToast }: Props) {
   const wakeRef = useRef<WakeLockHandle | null>(null);
   const shotRef = useRef<FrozenShot | null>(null);
   const workingRef = useRef(false);
+  /** Снимок, сделанный в момент нажатия ПТТ (ТЗ §8, M6). */
+  const pressRef = useRef<{ promise: Promise<FrozenShot> } | null>(null);
 
   const [mode, setMode] = useState<Mode>('live');
   const [facing, setFacing] = useState<Facing>('environment');
@@ -50,8 +55,43 @@ export function CameraScreen({ settings, onToast }: Props) {
   const [profile, setProfile] = useState<ProfileId>('universal');
   const [analysisMode, setAnalysisMode] = useState<AnalysisMode>(settings.analysisMode);
   const [question, setQuestion] = useState('');
+  const [quota, setQuota] = useState(() =>
+    quotaState(0, settings.dailyQuota, settings.quotaWarnPct)
+  );
+  const [queued, setQueued] = useState(0);
+  const [online, setOnline] = useState(() => navigator.onLine !== false);
+  const [pressShot, setPressShot] = useState<FrozenShot | null>(null);
 
   const maxFrames = Math.max(1, Math.min(6, settings.maxFrames || 4));
+
+  /** Бейджи: квота, очередь и сеть обновляются после каждого действия. */
+  const refreshStatus = useCallback(async () => {
+    const [state, count] = await Promise.all([
+      quotaNow(settings),
+      queueCount()
+    ]);
+    setQuota(state);
+    setQueued(count);
+    setOnline(navigator.onLine !== false);
+  }, [settings]);
+
+  useEffect(() => {
+    void refreshStatus();
+  }, [refreshStatus]);
+
+  useEffect(() => {
+    const onOnline = () => void refreshStatus();
+    const onOffline = () => setOnline(false);
+    const onQueue = () => void refreshStatus();
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('skop:queue', onQueue);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('skop:queue', onQueue);
+    };
+  }, [refreshStatus]);
 
   const startCamera = useCallback(async (nextFacing: Facing) => {
     setError(null);
@@ -168,6 +208,8 @@ export function CameraScreen({ settings, onToast }: Props) {
       setSelectedId(null);
       setMode('frames');
       releaseCamera();
+      setPressShot(null);
+      pressRef.current = null;
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Не удалось сделать кадр', 'err');
     }
@@ -179,6 +221,8 @@ export function CameraScreen({ settings, onToast }: Props) {
     setFrames([]);
     setSelectedId(null);
     setMode('live');
+    setPressShot(null);
+    pressRef.current = null;
     void startCamera(facing);
   };
 
@@ -225,8 +269,34 @@ export function CameraScreen({ settings, onToast }: Props) {
     setHasLastBatch(true);
   };
 
+  /** Снимок в момент нажатия ПТТ: в запрос уйдёт тот ракурс, что был на экране. */
+  const captureOnPress = useCallback(() => {
+    if (!settings.captureOnPress || mode !== 'live') return;
+    const video = videoRef.current;
+    if (!video || !ready) return;
+    const entry = { promise: captureFrame(video) };
+    pressRef.current = entry;
+    void entry.promise
+      .then((frozen) => {
+        if (pressRef.current !== entry) {
+          URL.revokeObjectURL(frozen.url);
+          return;
+        }
+        setPressShot((prev) => {
+          if (prev) URL.revokeObjectURL(prev.url);
+          return frozen;
+        });
+      })
+      .catch(() => undefined);
+  }, [mode, ready, settings.captureOnPress]);
+
   /** Общая обработка разбора: тост, очередь озвучки и переход на карточку. */
   const finishScan = (result: CameraResult): string => {
+    if (result.queued) {
+      onToast('Сети нет — разбор ушёл в очередь и отправится сам', 'info');
+      void refreshStatus();
+      return 'queued';
+    }
     if (result.error) throw new Error(result.error);
     const speech = buildAnalysisSpeech(
       result.items.map((item, index) => {
@@ -241,6 +311,8 @@ export function CameraScreen({ settings, onToast }: Props) {
     );
     if (settings.autoSpeak) queueResultSpeech(speech);
     onToast(`Разобрано предметов: ${result.items.length}`, result.partial ? 'info' : 'ok');
+    void refreshStatus();
+    setPressShot(null);
     if (result.items.length === 0) {
       const reason = result.text || 'Модель не вернула предметов';
       throw new Error(reason);
@@ -273,34 +345,42 @@ export function CameraScreen({ settings, onToast }: Props) {
     }
   };
 
-  /** Голосовой вопрос в режиме видоискателя: снимок текущего кадра + вопрос → analyze. */
+  /** Голосовой вопрос в режиме видоискателя: снимок кадра + вопрос → analyze. */
   const scanLive = async (asked: string): Promise<string> => {
     const video = videoRef.current;
     if (!video || !ready) throw new Error('Камера ещё не готова');
     if (workingRef.current) throw new Error('Подожди, идёт разбор');
     workingRef.current = true;
     setWorking(true);
+    // Если снимок уже сделан при нажатии — используем его (нужный ракурс),
+    // иначе снимаем сейчас.
+    const pressed = pressRef.current;
+    pressRef.current = null;
+    let frozen: FrozenShot | null = null;
     try {
-      const frozen = await captureFrame(video);
-      try {
-        await rememberBatch(frozen, []);
-        const result = await scanFromCamera({
-          settings,
-          profile,
-          shot: { blob: frozen.blob, width: frozen.width, height: frozen.height },
-          frames: [],
-          mode: 'single',
-          question: asked
-        });
-        return finishScan(result);
-      } finally {
-        URL.revokeObjectURL(frozen.url);
-      }
+      frozen = pressed ? await pressed.promise : await captureFrame(video);
+      await rememberBatch(frozen, []);
+      const result = await scanFromCamera({
+        settings,
+        profile,
+        shot: { blob: frozen.blob, width: frozen.width, height: frozen.height },
+        frames: [],
+        mode: 'single',
+        question: asked
+      });
+      return finishScan(result);
+    } catch (err) {
+      // Снимок не понадобился — освобождаем память.
+      if (frozen) URL.revokeObjectURL(frozen.url);
+      throw err;
     } finally {
+      setPressShot(null);
       workingRef.current = false;
       setWorking(false);
     }
   };
+
+  const blockedReason = quota.blocked ? quotaBlockedMessage(quota) : null;
 
   const ptt = usePtt({
     contextLabel:
@@ -311,6 +391,8 @@ export function CameraScreen({ settings, onToast }: Props) {
     ttsRate: settings.ttsRate,
     ttsVoice: settings.ttsVoice,
     onToast,
+    onStart: captureOnPress,
+    canStart: () => blockedReason,
     onQuestion: (text) => setQuestion(text),
     onAsk: async (asked) => {
       await (mode === 'live' ? scanLive(asked) : scanFrames(asked));
@@ -320,8 +402,38 @@ export function CameraScreen({ settings, onToast }: Props) {
 
   const caption = useMemo(() => {
     if (ptt.state === 'idle' && question) return `Вопрос: ${question}`;
+    if (ptt.state === 'listening' && pressShot) return ptt.liveText || 'Слушаю… (кадр снят)';
+    if (ptt.state === 'idle' && pressShot && !question) return 'Кадр снят — говори';
     return ptt.caption;
-  }, [ptt.caption, ptt.state, question]);
+  }, [ptt.caption, ptt.liveText, ptt.state, pressShot, question]);
+
+  const badges = (
+    <CameraBadges
+      quota={quota}
+      online={online}
+      queued={queued}
+      onQuota={() => {
+        if (quota.blocked) onToast(quotaBlockedMessage(quota), 'err');
+        else if (quota.warn) onToast(quotaWarnMessage(quota), 'info');
+        else onToast(`Разборов сегодня: ${quota.label}. Счётчик в «Шлюз → Вызовы»`, 'info');
+      }}
+      onQueue={() => navigate('gateway/queue')}
+    />
+  );
+
+  const quotaNote = (
+    <>
+      {quota.blocked && <p class="camera-quota-note err">{quotaBlockedMessage(quota)}</p>}
+      {quota.warn && <p class="camera-quota-note warn">{quotaWarnMessage(quota)}</p>}
+    </>
+  );
+
+  const pressPreview = pressShot ? (
+    <div class="press-shot">
+      <img src={pressShot.url} alt="Снимок для запроса" />
+      <span>Этот кадр уйдёт в запрос</span>
+    </div>
+  ) : null;
 
   const liveControls = (
     <CameraControls
@@ -335,11 +447,17 @@ export function CameraScreen({ settings, onToast }: Props) {
         <button
           type="button"
           class="btn capture"
-          disabled={!ready || !!error || working}
+          disabled={!ready || !!error || working || quota.blocked}
           onClick={() => void handleCapture()}
         >
           Кадр
         </button>
+      }
+      extra={
+        <>
+          {quotaNote}
+          {pressPreview}
+        </>
       }
     />
   );
@@ -364,16 +482,17 @@ export function CameraScreen({ settings, onToast }: Props) {
         <button
           type="button"
           class="btn primary"
-          disabled={frames.length === 0 || working}
+          disabled={frames.length === 0 || working || quota.blocked}
           onClick={() => {
             void scanFrames().catch((err) => {
               onToast(err instanceof Error ? err.message : 'Не удалось разобрать', 'err');
             });
           }}
         >
-          {working ? 'Разбираю…' : `Разобрать (${frames.length})`}
+          {working ? 'Разбираю…' : quota.blocked ? 'Квота' : `Разобрать (${frames.length})`}
         </button>
       }
+      extra={quotaNote}
     />
   );
 
@@ -392,6 +511,12 @@ export function CameraScreen({ settings, onToast }: Props) {
           onRetry={() => void startCamera(facing)}
           onVideoReady={() => setReady(true)}
           onProfile={handleProfile}
+          badges={badges}
+          snapHint={
+            settings.captureOnPress && !pressShot
+              ? 'Снимок делается в момент нажатия на круглую кнопку'
+              : null
+          }
           controls={liveControls}
         />
       ) : (
@@ -413,6 +538,7 @@ export function CameraScreen({ settings, onToast }: Props) {
           onLive={goLive}
           onLimitReached={() => onToast(`Больше ${maxFrames} рамок нельзя`, 'info')}
           onTooSmall={() => onToast('Рамка слишком маленькая — растяни сильнее', 'info')}
+          badges={badges}
           voiceControls={framesControls}
         />
       )}

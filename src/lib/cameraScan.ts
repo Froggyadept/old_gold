@@ -27,6 +27,8 @@ export interface CameraResult {
   partial: boolean;
   /** Общая рекомендация модели по группе. */
   overall?: string | null;
+  /** Разбор ушёл в офлайн-очередь: карточки появятся после отправки (M6). */
+  queued?: boolean;
 }
 
 interface PreparedCrop {
@@ -121,8 +123,19 @@ export async function scanFromCamera(request: CameraRequest): Promise<CameraResu
       question: request.question,
       mode: request.mode
     });
-    if (outcome.error) {
+    if (outcome.error && !outcome.queued) {
       return { text: '', itemId: null, items: [], error: outcome.error, partial: true };
+    }
+    if (outcome.queued) {
+      return {
+        text: '',
+        itemId: null,
+        items: [],
+        error: null,
+        partial: true,
+        queued: true,
+        overall: null
+      };
     }
     const first = outcome.items[0];
     const spoken = outcome.items

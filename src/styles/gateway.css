@@ -1,0 +1,212 @@
+/* Экран «Шлюз» и офлайн-очередь (M6). */
+
+.gateway-screen {
+  gap: var(--space-3);
+}
+
+.gateway-tabs {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-panels);
+  background: var(--bg);
+  padding: var(--space-1) 0;
+}
+
+.gateway-pane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.gateway-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.gateway-actions .hint {
+  flex: 1 1 8rem;
+  text-align: right;
+}
+
+.gateway-error {
+  color: var(--warn);
+}
+
+.summary-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.summary-tile {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: var(--space-2) var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.summary-label {
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.summary-tile strong {
+  font-size: 1.05rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-1);
+  height: 96px;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+.usage-bar {
+  flex: 1 0 12px;
+  min-width: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  height: 100%;
+  gap: 2px;
+}
+
+.usage-bar-fill {
+  width: 100%;
+  min-height: 2px;
+  border-radius: 3px 3px 0 0;
+  background: linear-gradient(to top, #4f8cff, #7c5cff);
+}
+
+.usage-bar-label {
+  font-size: 0.6rem;
+  color: var(--muted);
+}
+
+.call-list,
+.queue-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.call-row,
+.queue-row {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.call-row.failed {
+  border-color: rgba(255, 92, 92, 0.45);
+}
+
+.call-row.cached {
+  border-color: rgba(46, 204, 113, 0.35);
+}
+
+.queue-row.error {
+  border-color: rgba(255, 92, 92, 0.55);
+}
+
+.call-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  font-size: 0.74rem;
+  color: var(--muted);
+  min-width: 0;
+}
+
+.call-time {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.call-model {
+  font-family: ui-monospace, monospace;
+  font-size: 0.74rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.call-meta {
+  font-size: 0.72rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.call-error {
+  color: var(--err);
+}
+
+.raw-json {
+  margin: 0;
+  padding: var(--space-2);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-family: ui-monospace, monospace;
+  font-size: 0.68rem;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 40dvh;
+  overflow-y: auto;
+}
+
+.cache-card {
+  gap: var(--space-2);
+}
+
+/* Фрактальный знак: медленное вращение, тишина при reduced motion. */
+.fractal-mark {
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.fractal-spin {
+  transform-origin: 32px 32px;
+  animation: fractal-turn 42s linear infinite;
+}
+
+@keyframes fractal-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fractal-spin {
+    animation: none;
+  }
+}

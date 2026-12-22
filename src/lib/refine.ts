@@ -2,6 +2,9 @@ import type { AppSettings, Item, ItemAnalysis, ProfileId } from '../types';
 import { parseAnalysisResponse } from './analysis';
 import { buildCollage } from './collage';
 import { analyzeImage, blobToDataUrl } from './gateway';
+import { analyzeCacheKey, readCache, writeCache } from './cache';
+import { enqueueScanJob, isNetworkError, isOffline } from './outbox';
+import { quotaBlockedMessage, quotaNow } from './quota';
 import { db } from './db';
 
 export interface AnalyzeOutcome {
@@ -25,21 +28,21 @@ async function photoToBitmap(photoId: string): Promise<ImageBitmap | null> {
   }
 }
 
-async function bitmapToDataUrl(bitmap: ImageBitmap): Promise<string> {
+/** Битмап → JPEG-блоб: нужен и для data URL, и как ключ кэша. */
+async function encodeJpeg(bitmap: ImageBitmap): Promise<Blob> {
   const canvas = document.createElement('canvas');
   canvas.width = bitmap.width;
   canvas.height = bitmap.height;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas недоступен');
   ctx.drawImage(bitmap, 0, 0);
-  const blob = await new Promise<Blob>((resolve, reject) => {
+  return new Promise<Blob>((resolve, reject) => {
     canvas.toBlob(
       (result) => (result ? resolve(result) : reject(new Error('Не удалось закодировать кроп'))),
       'image/jpeg',
       0.85
     );
   });
-  return blobToDataUrl(blob);
 }
 
 function buildAnalysis(params: {
@@ -64,6 +67,50 @@ function buildAnalysis(params: {
 }
 
 /**
+ * Разбор одного изображения с учётом кэша и квоты (M6): «Переспросить» и
+ * «Уточнить по одному» с теми же входными данными не тратят ни токенов,
+ * ни дневной лимит.
+ */
+async function analyzeCached(
+  settings: AppSettings,
+  profile: ProfileId,
+  blob: Blob,
+  count: number
+): Promise<{ content: string; rawModel: string; latencyMs: number; cached: boolean }> {
+  const model = settings.models[profile] || settings.models.universal;
+  if (!settings.mockMode) {
+    const key = await analyzeCacheKey(blob, profile, model);
+    const hit = await readCache(key);
+    if (hit?.content.trim()) {
+      return { content: hit.content, rawModel: hit.model || model, latencyMs: 0, cached: true };
+    }
+    const quota = await quotaNow(settings);
+    if (quota.blocked) throw new Error(quotaBlockedMessage(quota));
+  }
+  const dataUrl = await blobToDataUrl(blob);
+  const result = await analyzeImage(settings, {
+    profile,
+    image: { dataUrl, mimeType: 'image/jpeg' },
+    count,
+    model
+  });
+  if (!settings.mockMode && result.content?.trim()) {
+    const key = await analyzeCacheKey(blob, profile, model);
+    await writeCache(key, {
+      content: result.content,
+      model: result.model,
+      finishReason: result.finishReason
+    });
+  }
+  return {
+    content: result.content ?? '',
+    rawModel: result.model,
+    latencyMs: result.latencyMs,
+    cached: false
+  };
+}
+
+/**
  * «Уточнить по одному» (ТЗ §7.2): повторный разбор только этого предмета
  * по исходному кропу в разрешении до 1280. Отдельный вызов, идёт в квоту.
  */
@@ -78,20 +125,28 @@ export async function refineItem(settings: AppSettings, item: Item): Promise<Ana
   }
   const profile = item.analysis?.profile ?? 'universal';
   try {
-    const dataUrl = await bitmapToDataUrl(bitmap);
-    const result = await analyzeImage(settings, {
-      profile,
-      image: { dataUrl, mimeType: 'image/jpeg' },
-      count: 1,
-      model: settings.models[profile] || settings.models.universal
-    });
-    const parsed = parseAnalysisResponse(result.content ?? '', 1);
+    const encoded = await encodeJpeg(bitmap);
+    // Нет сети — задача встаёт в очередь, карточка не меняется (M6).
+    if (isOffline()) {
+      await enqueueScanJob({
+        photoIds: [photoId],
+        profile,
+        mode: 'single',
+        count: 1,
+        batchId: item.batchId ?? crypto.randomUUID(),
+        origin: 'refine',
+        itemId: item.id
+      }, 'Нет сети');
+      return { ok: false, error: 'Ушло в очередь — уточню, когда появится сеть', partial: true, issues: [], raw: '', items: 0, model: '', latencyMs: 0 };
+    }
+    const answer = await analyzeCached(settings, profile, encoded, 1);
+    const parsed = parseAnalysisResponse(answer.content, 1);
     const now = Date.now();
     const updated: Item = {
       ...item,
       updatedAt: now,
       title: parsed.items[0]?.name || item.title,
-      analysis: buildAnalysis({ profile, model: result.model, raw: parsed.raw, parsed, createdAt: now })
+      analysis: buildAnalysis({ profile, model: answer.rawModel, raw: parsed.raw, parsed, createdAt: now })
     };
     await db.items.put(updated);
     return {
@@ -101,8 +156,8 @@ export async function refineItem(settings: AppSettings, item: Item): Promise<Ana
       issues: parsed.issues,
       raw: parsed.raw,
       items: parsed.items.length,
-      model: result.model,
-      latencyMs: result.latencyMs
+      model: answer.rawModel,
+      latencyMs: answer.latencyMs
     };
   } catch (err) {
     return {
@@ -146,6 +201,28 @@ export async function rescanBatch(
     return { ok: false, error: 'Не нашёл фото группы', partial: true, issues: [], raw: '', items: 0, model: '', latencyMs: 0 };
   }
 
+  if (isOffline()) {
+    const photoIds = items.map((entry) => entry.photoIds[0]).filter((id): id is string => Boolean(id));
+    await enqueueScanJob({
+      photoIds,
+      profile,
+      mode,
+      count: photoIds.length,
+      batchId,
+      origin: 'refine'
+    }, 'Нет сети');
+    return {
+      ok: false,
+      error: 'Ушло в очередь — переспрошу, когда появится сеть',
+      partial: true,
+      issues: [],
+      raw: '',
+      items: 0,
+      model: '',
+      latencyMs: 0
+    };
+  }
+
   try {
     if (mode === 'single' || bitmaps.length === 1) {
       let raw = '';
@@ -157,17 +234,12 @@ export async function rescanBatch(
         const bitmap = bitmaps[i];
         const item = items[i];
         if (!bitmap || !item) continue;
-        const dataUrl = await bitmapToDataUrl(bitmap);
-        const result = await analyzeImage(settings, {
-          profile,
-          image: { dataUrl, mimeType: 'image/jpeg' },
-          count: 1,
-          model: settings.models[profile] || settings.models.universal
-        });
-        const parsed = parseAnalysisResponse(result.content ?? '', 1);
+        const blob = await encodeJpeg(bitmap);
+        const answer = await analyzeCached(settings, profile, blob, 1);
+        const parsed = parseAnalysisResponse(answer.content, 1);
         raw = parsed.raw;
-        model = result.model;
-        latency += result.latencyMs;
+        model = answer.rawModel;
+        latency += answer.latencyMs;
         if (!parsed.ok) {
           partial = true;
           issues.push(...parsed.issues);
@@ -177,7 +249,7 @@ export async function rescanBatch(
           ...item,
           updatedAt: now,
           title: parsed.items[0]?.name || item.title,
-          analysis: buildAnalysis({ profile, model: result.model, raw: parsed.raw, parsed, createdAt: now })
+          analysis: buildAnalysis({ profile, model: answer.rawModel, raw: parsed.raw, parsed, createdAt: now })
         });
       }
       return { ok: !partial, error: null, partial, issues, raw, items: items.length, model, latencyMs: latency };
@@ -186,14 +258,8 @@ export async function rescanBatch(
     const collage = await buildCollage(
       bitmaps.map((bitmap) => ({ bitmap, width: bitmap.width, height: bitmap.height }))
     );
-    const dataUrl = await blobToDataUrl(collage.blob);
-    const result = await analyzeImage(settings, {
-      profile,
-      image: { dataUrl, mimeType: 'image/jpeg' },
-      count: bitmaps.length,
-      model: settings.models[profile] || settings.models.universal
-    });
-    const parsed = parseAnalysisResponse(result.content ?? '', bitmaps.length);
+    const answer = await analyzeCached(settings, profile, collage.blob, bitmaps.length);
+    const parsed = parseAnalysisResponse(answer.content, bitmaps.length);
     const now = Date.now();
     for (const item of items) {
       const index = (item.batchIndex ?? 0) + 1;
@@ -208,7 +274,7 @@ export async function rescanBatch(
         ...item,
         updatedAt: now,
         title: found?.name || item.title,
-        analysis: buildAnalysis({ profile, model: result.model, raw: parsed.raw, parsed: single, createdAt: now })
+        analysis: buildAnalysis({ profile, model: answer.rawModel, raw: parsed.raw, parsed: single, createdAt: now })
       });
     }
     return {
@@ -218,13 +284,14 @@ export async function rescanBatch(
       issues: parsed.issues,
       raw: parsed.raw,
       items: parsed.items.length,
-      model: result.model,
-      latencyMs: result.latencyMs
+      model: answer.rawModel,
+      latencyMs: answer.latencyMs
     };
   } catch (err) {
+    const message = err instanceof Error ? err.message : 'Не удалось переспросить';
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'Не удалось переспросить',
+      error: isNetworkError(err) ? `${message} — сеть пропала, повтори позже` : message,
       partial: true,
       issues: [],
       raw: '',

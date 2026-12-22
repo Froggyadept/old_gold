@@ -91,18 +91,48 @@ export interface Photo {
 
 export interface CacheEntry {
   key: string;
+  /** Готовый ответ модели (JSON-текст) — отдаётся без обращения к шлюзу. */
   value: string;
   createdAt: number;
+  /** Модель, которой принадлежит ответ (для логов и подписи «из кэша»). */
+  model?: string;
+  finishReason?: string | null;
+}
+
+/** Что именно нужно повторить, когда появится сеть (ТЗ §10). */
+export interface ScanJobPayload {
+  /** Кропы уже сохранены в `photos` — здесь только их идентификаторы. */
+  photoIds: string[];
+  profile: ProfileId;
+  mode: AnalysisMode;
+  question?: string;
+  count: number;
+  /** Группа, к которой прилипнут карточки после отправки. */
+  batchId: string;
+  /** Откуда пришла задача: камера или уточнение карточки. */
+  origin?: 'camera' | 'refine';
+  itemId?: string;
 }
 
 export interface OutboxEntry {
   id: string;
   type: CallKind;
-  payload: unknown;
+  payload: ScanJobPayload | unknown;
   status: OutboxStatus;
   retries: number;
   nextTryAt: number;
   createdAt: number;
+  /** Время последней попытки и текст последней ошибки — для экрана «Очередь». */
+  lastTryAt?: number | null;
+  lastError?: string | null;
+}
+
+/** Итог одного прогона обработчика очереди. */
+export interface QueueRunResult {
+  done: number;
+  failed: number;
+  pending: number;
+  items: number;
 }
 
 export interface CallLog {
@@ -156,7 +186,16 @@ export interface AppSettings {
   ttsVoice: string;
   ttsRate: number;
   autoSpeak: boolean;
+  /** Снимок кадра в момент нажатия ПТТ (а не отпускания): ловим нужный ракурс. */
+  captureOnPress: boolean;
+  /** Модели, отмеченные звездой: в каталоге они всегда сверху. */
+  modelFavorites: string[];
+  /** Последний выбранный вид каталога моделей. */
+  modelView?: ModelView;
 }
+
+/** Виды каталога моделей (M6): рекомендованные, только с фото, дешёвые, все. */
+export type ModelView = 'recommended' | 'vision' | 'cheap' | 'all';
 
 export interface GatewayModelInfo {
   id: string;
@@ -194,6 +233,8 @@ export interface GatewayChatResult {
   reasoningExhausted: boolean;
   /** Сколько символов рассуждений вернула модель (для диагностики). */
   reasoningLen?: number;
+  /** Ответ взят из кэша, шлюз не вызывался (M6). */
+  cached?: boolean;
 }
 
 export interface KodikUsagePoint {
@@ -318,12 +359,20 @@ export interface ScanOutcome {
   error: string | null;
   /** Общая рекомендация модели по группе (для озвучки, ТЗ §8). */
   overall?: string | null;
+  /** Разбор ушёл в офлайн-очередь (M6): карточек пока нет. */
+  queued?: boolean;
+  /** Идентификатор задачи в очереди. */
+  jobId?: string;
+  /** Ошибку имеет смысл повторить (сеть, 5xx, 429). */
+  retryable?: boolean;
 }
 export type RouteName = 'camera' | 'journal' | 'gateway' | 'settings' | 'item';
 
 export interface Route {
   name: RouteName;
   itemId?: string;
+  /** Подраздел экрана «Шлюз»: summary | calls | queue. */
+  tab?: string;
 }
 
 export interface ToastItem {

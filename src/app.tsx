@@ -3,6 +3,8 @@ import { registerSW } from 'virtual:pwa-register';
 import type { AppSettings, Route, ToastItem } from './types';
 import { parseHash } from './router';
 import { DEFAULT_SETTINGS, ensurePersistentStorage, loadSettings, saveSettings } from './lib/db';
+import { startQueueRunner } from './lib/outbox';
+import { replayScanJob } from './lib/scan';
 import { BottomNav } from './components/BottomNav';
 import { ToastStack } from './components/Toast';
 import { CameraScreen } from './screens/CameraScreen';
@@ -18,6 +20,7 @@ export function App() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [needRefresh, setNeedRefresh] = useState(false);
   const updateSwRef = useRef<((reloadPage?: boolean) => Promise<void>) | null>(null);
+  const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
 
   const pushToast = useCallback((text: string, kind: 'info' | 'ok' | 'err' = 'info') => {
     const id = crypto.randomUUID();
@@ -62,6 +65,7 @@ export function App() {
       await ensurePersistentStorage();
       const loaded = await loadSettings();
       if (alive) {
+        settingsRef.current = loaded;
         setSettings(loaded);
         setReady(true);
       }
@@ -70,6 +74,29 @@ export function App() {
       alive = false;
     };
   }, []);
+
+  // Офлайн-очередь (M6): отправляем накопленные разборы при появлении сети,
+  // при возврате в приложение и мягким таймером. Фоновой работы при закрытом
+  // экране нет — это условие ТЗ §11 по батарее.
+  useEffect(() => {
+    const stop = startQueueRunner({
+      getSettings: () => settingsRef.current,
+      send: replayScanJob,
+      onResult: (result) => {
+        if (result.done > 0) {
+          pushToast(
+            `Из очереди отправлено: ${result.done}, предметов: ${result.items}`,
+            'ok'
+          );
+        }
+        if (result.failed > 0) {
+          pushToast('Задача из очереди не ушла — открой «Шлюз → Очередь»', 'err');
+        }
+        window.dispatchEvent(new CustomEvent('skop:items-changed'));
+      }
+    });
+    return stop;
+  }, [pushToast]);
 
   useEffect(() => {
     updateSwRef.current = registerSW({
@@ -81,6 +108,7 @@ export function App() {
 
   const handleSaveSettings = useCallback(
     (next: AppSettings) => {
+      settingsRef.current = next;
       setSettings(next);
       saveSettings(next).catch(() => {
         pushToast('Не удалось сохранить настройки', 'err');
@@ -131,7 +159,11 @@ export function App() {
         ) : route.name === 'journal' ? (
           <JournalScreen onToast={pushToast} />
         ) : route.name === 'gateway' ? (
-          <GatewayScreen />
+          <GatewayScreen
+            tab={route.tab}
+            settings={settings}
+            onToast={pushToast}
+          />
         ) : route.name === 'settings' ? (
           <SettingsScreen
             settings={settings}
