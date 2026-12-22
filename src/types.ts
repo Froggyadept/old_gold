@@ -147,6 +147,10 @@ export interface AppSettings {
   quotaWarnPct: number;
   prompts: PromptsConfig;
   mockMode: boolean;
+  /** Курс USD→RUB для оценки стоимости разбора в каталоге моделей. */
+  usdToRub: number;
+  /** «С фото» на карточке: вопросы к шлюзу идут вместе с кропом (дороже). */
+  askWithPhoto: boolean;
   /** Снимок каталога моделей (параметры vision/reasoning) — заполняется в Настройках. */
   modelCatalog?: Record<string, GatewayModelInfo>;
   ttsVoice: string;
@@ -166,6 +170,10 @@ export interface GatewayModelInfo {
   reasoningMandatory: boolean;
   /** Контекстное окно модели (если шлюз его сообщает). */
   contextLength?: number | null;
+  /** Цена за 1M входных/выходных токенов в валюте каталога (обычно USD). */
+  inputPricePer1m?: number | null;
+  outputPricePer1m?: number | null;
+  priceCurrency?: string | null;
 }
 
 export interface TokenUsage {
@@ -308,6 +316,8 @@ export interface ScanOutcome {
   mode: AnalysisMode;
   profile: ProfileId;
   error: string | null;
+  /** Общая рекомендация модели по группе (для озвучки, ТЗ §8). */
+  overall?: string | null;
 }
 export type RouteName = 'camera' | 'journal' | 'gateway' | 'settings' | 'item';
 

@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
-import type { AppSettings, CameraFrame, FrozenShot, ProfileId, ReadyCrop } from '../types';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import type { AppSettings, CameraFrame, FrozenShot, ProfileId } from '../types';
 import { CameraLiveView } from '../components/CameraLiveView';
 import { CameraFramesView } from '../components/CameraFramesView';
-import { cropImage, frameNumber, loadBitmap, toFrameRect } from '../lib/crop';
+import { CameraControls } from '../components/CameraControls';
+import { usePtt } from '../components/usePtt';
+import { frameNumber } from '../lib/crop';
 import {
   acquireWakeLock,
   captureFrame,
@@ -14,7 +16,8 @@ import {
   type WakeLockHandle
 } from '../lib/camera';
 import { db } from '../lib/db';
-import { runScan, summarizeOutcome } from '../lib/scan';
+import { scanFromCamera, type CameraResult } from '../lib/cameraScan';
+import { buildAnalysisSpeech, queueResultSpeech } from '../lib/voice';
 import { navigate } from '../router';
 import type { AnalysisMode } from '../types';
 
@@ -32,7 +35,7 @@ export function CameraScreen({ settings, onToast }: Props) {
   const streamRef = useRef<MediaStream | null>(null);
   const wakeRef = useRef<WakeLockHandle | null>(null);
   const shotRef = useRef<FrozenShot | null>(null);
-  const bitmapsRef = useRef<ImageBitmap[]>([]);
+  const workingRef = useRef(false);
 
   const [mode, setMode] = useState<Mode>('live');
   const [facing, setFacing] = useState<Facing>('environment');
@@ -46,6 +49,7 @@ export function CameraScreen({ settings, onToast }: Props) {
   const [hasLastBatch, setHasLastBatch] = useState(false);
   const [profile, setProfile] = useState<ProfileId>('universal');
   const [analysisMode, setAnalysisMode] = useState<AnalysisMode>(settings.analysisMode);
+  const [question, setQuestion] = useState('');
 
   const maxFrames = Math.max(1, Math.min(6, settings.maxFrames || 4));
 
@@ -74,14 +78,6 @@ export function CameraScreen({ settings, onToast }: Props) {
   }, [facing, startCamera]);
 
   useEffect(() => {
-    const stream = streamRef.current;
-    return () => {
-      stopStream(stream);
-      if (streamRef.current === stream) streamRef.current = null;
-    };
-  }, [facing]);
-
-  useEffect(() => {
     let alive = true;
     (async () => {
       void acquireWakeLock().then((handle) => {
@@ -104,8 +100,6 @@ export function CameraScreen({ settings, onToast }: Props) {
       streamRef.current = null;
       void wakeRef.current?.release();
       wakeRef.current = null;
-      bitmapsRef.current.forEach((bitmap) => bitmap.close());
-      bitmapsRef.current = [];
       document.body.classList.remove('camera-screen', 'camera-frames');
     };
   }, []);
@@ -148,7 +142,10 @@ export function CameraScreen({ settings, onToast }: Props) {
     const next = !torch.on;
     const ok = await applyTorch(streamRef.current, next);
     if (!ok) {
-      onToast('Фонарик не поддерживается этой камерой', 'err');
+      onToast(
+        'Эта камера не отдаёт фонарик браузеру — включи фонарь в шторке или открой Firefox',
+        'err'
+      );
       return;
     }
     setTorch((prev) => ({ ...prev, on: next }));
@@ -214,77 +211,171 @@ export function CameraScreen({ settings, onToast }: Props) {
     releaseCamera();
   };
 
-  /** Нарезка кропов: фото в базу + пиксели для коллажа. */
-  const buildCrops = async (): Promise<ReadyCrop[]> => {
-    const frozen = shotRef.current;
-    if (!frozen) return [];
-    const bitmap = await loadBitmap(frozen.blob);
-    const ready: ReadyCrop[] = [];
-    for (const frame of frames) {
-      const encoded = await cropImage(bitmap, toFrameRect(frame));
-      const id = crypto.randomUUID();
-      await db.photos.put({
-        id,
-        blob: encoded.blob,
-        width: encoded.width,
-        height: encoded.height,
-        sizeBytes: encoded.sizeBytes,
-        createdAt: Date.now(),
-        frameId: frame.id
-      });
-      const cropBitmap = await loadBitmap(encoded.blob);
-      bitmapsRef.current.push(cropBitmap);
-      ready.push({
-        photoId: id,
-        bitmap: cropBitmap,
-        width: encoded.width,
-        height: encoded.height
-      });
-    }
-    bitmap.close();
-    return ready;
+  const rememberBatch = async (frozen: FrozenShot, batchFrames: CameraFrame[]) => {
+    await db.meta.put({
+      key: 'lastBatch',
+      value: {
+        shot: frozen.blob,
+        width: frozen.width,
+        height: frozen.height,
+        frames: batchFrames,
+        createdAt: Date.now()
+      }
+    });
+    setHasLastBatch(true);
   };
 
-  const handleScan = async () => {
+  /** Общая обработка разбора: тост, очередь озвучки и переход на карточку. */
+  const finishScan = (result: CameraResult): string => {
+    if (result.error) throw new Error(result.error);
+    const speech = buildAnalysisSpeech(
+      result.items.map((item, index) => {
+        const parsed = item.analysis?.parsed as { spoken_summary?: unknown } | undefined;
+        return {
+          index: index + 1,
+          verdict: item.analysis?.verdict ?? null,
+          spoken: typeof parsed?.spoken_summary === 'string' ? parsed.spoken_summary : ''
+        };
+      }),
+      result.overall ?? null
+    );
+    if (settings.autoSpeak) queueResultSpeech(speech);
+    onToast(`Разобрано предметов: ${result.items.length}`, result.partial ? 'info' : 'ok');
+    if (result.items.length === 0) {
+      const reason = result.text || 'Модель не вернула предметов';
+      throw new Error(reason);
+    }
+    if (result.itemId) navigate(`item/${result.itemId}`);
+    return result.text || 'Готово';
+  };
+
+  /** Разбор замороженного кадра в режиме рамок. */
+  const scanFrames = async (asked?: string): Promise<string> => {
     const frozen = shotRef.current;
-    if (!frozen || frames.length === 0 || working) return;
+    if (!frozen) throw new Error('Кадр ещё не заморожен');
+    if (workingRef.current) throw new Error('Подожди, идёт разбор');
+    workingRef.current = true;
     setWorking(true);
     try {
-      const crops = await buildCrops();
-      await db.meta.put({
-        key: 'lastBatch',
-        value: {
-          shot: frozen.blob,
-          width: frozen.width,
-          height: frozen.height,
-          frames,
-          createdAt: Date.now()
-        }
-      });
-      setHasLastBatch(true);
-
-      const outcome = await runScan({
+      await rememberBatch(frozen, frames);
+      const result = await scanFromCamera({
         settings,
         profile,
-        crops,
-        mode: analysisMode
+        shot: { blob: frozen.blob, width: frozen.width, height: frozen.height },
+        frames,
+        mode: frames.length >= 2 ? analysisMode : 'single',
+        question: asked
       });
-      crops.forEach((crop) => crop.bitmap.close());
-      bitmapsRef.current = [];
-
-      if (outcome.error) {
-        onToast(outcome.error, 'err');
-        return;
-      }
-      onToast(summarizeOutcome(outcome), outcome.partial ? 'info' : 'ok');
-      const first = outcome.items[0];
-      if (first) navigate(`item/${first.id}`);
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Не удалось разобрать', 'err');
+      return finishScan(result);
     } finally {
+      workingRef.current = false;
       setWorking(false);
     }
   };
+
+  /** Голосовой вопрос в режиме видоискателя: снимок текущего кадра + вопрос → analyze. */
+  const scanLive = async (asked: string): Promise<string> => {
+    const video = videoRef.current;
+    if (!video || !ready) throw new Error('Камера ещё не готова');
+    if (workingRef.current) throw new Error('Подожди, идёт разбор');
+    workingRef.current = true;
+    setWorking(true);
+    try {
+      const frozen = await captureFrame(video);
+      try {
+        await rememberBatch(frozen, []);
+        const result = await scanFromCamera({
+          settings,
+          profile,
+          shot: { blob: frozen.blob, width: frozen.width, height: frozen.height },
+          frames: [],
+          mode: 'single',
+          question: asked
+        });
+        return finishScan(result);
+      } finally {
+        URL.revokeObjectURL(frozen.url);
+      }
+    } finally {
+      workingRef.current = false;
+      setWorking(false);
+    }
+  };
+
+  const ptt = usePtt({
+    contextLabel:
+      frames.length > 0
+        ? `Спросить про рамок: ${frames.length}`
+        : 'Спросить про этот кадр',
+    speakAnswer: false,
+    ttsRate: settings.ttsRate,
+    ttsVoice: settings.ttsVoice,
+    onToast,
+    onQuestion: (text) => setQuestion(text),
+    onAsk: async (asked) => {
+      await (mode === 'live' ? scanLive(asked) : scanFrames(asked));
+      return null;
+    }
+  });
+
+  const caption = useMemo(() => {
+    if (ptt.state === 'idle' && question) return `Вопрос: ${question}`;
+    return ptt.caption;
+  }, [ptt.caption, ptt.state, question]);
+
+  const liveControls = (
+    <CameraControls
+      ptt={{ ...ptt, caption }}
+      left={
+        <button type="button" class="btn" disabled={!hasLastBatch} onClick={() => void handleRepeat()}>
+          Повторить
+        </button>
+      }
+      right={
+        <button
+          type="button"
+          class="btn capture"
+          disabled={!ready || !!error || working}
+          onClick={() => void handleCapture()}
+        >
+          Кадр
+        </button>
+      }
+    />
+  );
+
+  const framesControls = (
+    <CameraControls
+      ptt={{ ...ptt, caption }}
+      left={
+        <button
+          type="button"
+          class="btn"
+          disabled={working}
+          onClick={() => {
+            setFrames([]);
+            setSelectedId(null);
+          }}
+        >
+          Заново
+        </button>
+      }
+      right={
+        <button
+          type="button"
+          class="btn primary"
+          disabled={frames.length === 0 || working}
+          onClick={() => {
+            void scanFrames().catch((err) => {
+              onToast(err instanceof Error ? err.message : 'Не удалось разобрать', 'err');
+            });
+          }}
+        >
+          {working ? 'Разбираю…' : `Разобрать (${frames.length})`}
+        </button>
+      }
+    />
+  );
 
   return (
     <section class="screen camera-screen-inner">
@@ -296,14 +387,12 @@ export function CameraScreen({ settings, onToast }: Props) {
           torch={torch}
           profile={profile}
           analysisMode={analysisMode}
-          canRepeat={hasLastBatch}
           onToggleTorch={() => void handleTorch()}
           onChangeFacing={() => setFacing((prev) => (prev === 'environment' ? 'user' : 'environment'))}
           onRetry={() => void startCamera(facing)}
-          onRepeat={() => void handleRepeat()}
-          onCapture={() => void handleCapture()}
           onVideoReady={() => setReady(true)}
           onProfile={handleProfile}
+          controls={liveControls}
         />
       ) : (
         <CameraFramesView
@@ -311,7 +400,6 @@ export function CameraScreen({ settings, onToast }: Props) {
           frames={frames}
           selectedId={selectedId}
           maxFrames={maxFrames}
-          working={working}
           analysisMode={analysisMode}
           selectedLabel={selectedId ? `Выбрана рамка №${frameNumber(frames, selectedId)}` : ''}
           onFramesChange={setFrames}
@@ -322,10 +410,10 @@ export function CameraScreen({ settings, onToast }: Props) {
             setSelectedId(null);
           }}
           onAnalysisMode={setAnalysisMode}
-          onScan={() => void handleScan()}
           onLive={goLive}
           onLimitReached={() => onToast(`Больше ${maxFrames} рамок нельзя`, 'info')}
           onTooSmall={() => onToast('Рамка слишком маленькая — растяни сильнее', 'info')}
+          voiceControls={framesControls}
         />
       )}
     </section>

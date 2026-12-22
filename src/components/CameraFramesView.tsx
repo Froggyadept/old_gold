@@ -1,3 +1,4 @@
+import type { ComponentChildren } from 'preact';
 import type { AnalysisMode, CameraFrame, FrozenShot } from '../types';
 import { FrameCanvas } from './FrameCanvas';
 
@@ -6,7 +7,6 @@ interface Props {
   frames: CameraFrame[];
   selectedId: string | null;
   maxFrames: number;
-  working: boolean;
   analysisMode: AnalysisMode;
   selectedLabel: string;
   onFramesChange: (next: CameraFrame[]) => void;
@@ -14,19 +14,19 @@ interface Props {
   onDeleteFrame: () => void;
   onRestart: () => void;
   onAnalysisMode: (next: AnalysisMode) => void;
-  onScan: () => void;
   onLive: () => void;
   onLimitReached: () => void;
   onTooSmall: () => void;
+  /** Нижняя строка [Заново] (ПТТ) [Разобрать (N)]. */
+  voiceControls: ComponentChildren;
 }
 
-/** Режим Б: замороженный кадр с рамками, кнопки под изображением. */
+/** Режим Б: замороженный кадр с рамками, кнопки под изображением (ТЗ §7.1). */
 export function CameraFramesView({
   shot,
   frames,
   selectedId,
   maxFrames,
-  working,
   analysisMode,
   selectedLabel,
   onFramesChange,
@@ -34,13 +34,12 @@ export function CameraFramesView({
   onDeleteFrame,
   onRestart,
   onAnalysisMode,
-  onScan,
   onLive,
   onLimitReached,
-  onTooSmall
+  onTooSmall,
+  voiceControls
 }: Props) {
   const counter = frames.length;
-  const canScan = counter > 0 && !working;
   return (
     <>
       <header class="screen-header">
@@ -73,7 +72,7 @@ export function CameraFramesView({
         <div class="camera-panel">
           <p class="hint">
             {counter === 0
-              ? 'Проведи пальцем по предмету — появится рамка. Рамку можно двигать и тянуть за угол.'
+              ? 'Обведи пальцем предмет или жми ПТТ — тогда разбирается весь кадр.'
               : 'Рамки можно двигать и тянуть за угол. Мелкие клейма снимай отдельным кропом.'}
           </p>
 
@@ -107,14 +106,7 @@ export function CameraFramesView({
             </div>
           )}
 
-          <div class="camera-panel-row">
-            <button type="button" class="btn" disabled={working} onClick={onLive}>
-              Отмена
-            </button>
-            <button type="button" class="btn primary" disabled={!canScan} onClick={onScan}>
-              {working ? 'Разбираю…' : `Разобрать (${counter})`}
-            </button>
-          </div>
+          {voiceControls}
           {selectedLabel && <p class="hint">{selectedLabel}</p>}
         </div>
       </div>

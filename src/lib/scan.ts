@@ -122,7 +122,8 @@ function emptyOutcome(error: string, profile: ProfileId, mode: 'collage' | 'sing
     model: '',
     mode,
     profile,
-    error
+    error,
+    overall: null
   };
 }
 
@@ -145,6 +146,7 @@ export async function runScan(request: ScanRequest): Promise<ScanOutcome> {
       let latencyMs = 0;
       let model = '';
       let partial = false;
+      let lastOverall: string | null = null;
 
       for (let i = 0; i < crops.length; i += 1) {
         const crop = crops[i];
@@ -160,6 +162,7 @@ export async function runScan(request: ScanRequest): Promise<ScanOutcome> {
         });
         const parsed = parseAnalysisResponse(result.content ?? '', 1);
         lastRaw = parsed.raw;
+        lastOverall = parsed.overall;
         if (!parsed.ok) {
           partial = true;
           issues = issues.concat(
@@ -194,7 +197,8 @@ export async function runScan(request: ScanRequest): Promise<ScanOutcome> {
         model,
         mode,
         profile,
-        error: null
+        error: null,
+        overall: lastOverall
       };
     }
 
@@ -240,7 +244,8 @@ export async function runScan(request: ScanRequest): Promise<ScanOutcome> {
       model: result.model,
       mode,
       profile,
-      error: null
+      error: null,
+      overall: parsed.overall
     };
   } catch (err) {
     return emptyOutcome(
@@ -281,3 +286,4 @@ export function shortSpoken(item: Item): string {
   const spoken = item.analysis?.parsed?.spoken_summary;
   return typeof spoken === 'string' ? firstSentence(spoken) : '';
 }
+

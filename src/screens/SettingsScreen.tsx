@@ -2,7 +2,16 @@ import { useEffect, useMemo, useState } from 'preact/hooks';
 import type { AppSettings, GatewayModelInfo, ProfileId } from '../types';
 import { DEFAULT_PROMPTS } from '../lib/prompts';
 import { fetchModels, testConnection } from '../lib/gateway';
+import { estimateScanCost, formatPricePer1m, formatScanCost, isExpensive } from '../lib/pricing';
 import { loadLastGatewayError, type LastGatewayError } from '../lib/db';
+import {
+  cancelSpeech,
+  onVoicesChanged,
+  russianVoices,
+  speak,
+  sttSupported,
+  ttsSupported
+} from '../lib/voice';
 
 interface Props {
   settings: AppSettings;
@@ -12,6 +21,22 @@ interface Props {
 }
 
 type ModelTarget = ProfileId | 'qa';
+
+/** Строка цены под названием модели: за 1M токенов и оценка одного разбора. */
+function ModelPrice({ model, usdToRub }: { model: GatewayModelInfo; usdToRub: number }) {
+  const per1m = formatPricePer1m(model);
+  const estimate = estimateScanCost(model, 1);
+  const scan = formatScanCost(estimate, usdToRub);
+  if (!per1m && !scan) return null;
+  const costRub = (estimate?.amount ?? 0) * (usdToRub > 0 ? usdToRub : 95);
+  return (
+    <span class={`model-row-price ${isExpensive(costRub, 5) ? 'expensive' : ''}`}>
+      {per1m ? `вход/выход: ${per1m}` : ''}
+      {per1m && scan ? ' · ' : ''}
+      {scan}
+    </span>
+  );
+}
 
 export function SettingsScreen({ settings, onSave, onToast, onCheckUpdate }: Props) {
   const [showKey, setShowKey] = useState(false);
@@ -23,6 +48,33 @@ export function SettingsScreen({ settings, onSave, onToast, onCheckUpdate }: Pro
   const [testResult, setTestResult] = useState<string>('');
   const [storageInfo, setStorageInfo] = useState<string>('Замеряю…');
   const [lastError, setLastError] = useState<LastGatewayError | null>(null);
+  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+
+  useEffect(() => {
+    let alive = true;
+    const refresh = () => {
+      if (alive) setVoices(russianVoices());
+    };
+    refresh();
+    const unsubscribe = onVoicesChanged(refresh);
+    return () => {
+      alive = false;
+      unsubscribe();
+    };
+  }, []);
+
+  const handleTestVoice = () => {
+    if (!ttsSupported()) {
+      onToast('Озвучка недоступна в этом браузере', 'err');
+      return;
+    }
+    cancelSpeech();
+    void speak('Так я скажу: предмет номер один, присмотреться. Цена примерно две тысячи рублей.', {
+      rate: settings.ttsRate,
+      voiceName: settings.ttsVoice,
+      onError: (message) => onToast(message, 'err')
+    });
+  };
 
   useEffect(() => {
     let alive = true;
@@ -257,13 +309,20 @@ export function SettingsScreen({ settings, onSave, onToast, onCheckUpdate }: Pro
                       class="model-row"
                       onClick={() => {
                         updateModel(targetSlot, m.id);
+                        const costRub = (estimateScanCost(m, 1)?.amount ?? 0) * (settings.usdToRub || 95);
+                        const priceNote = costRub > 0 ? `, разбор ${formatScanCost(estimateScanCost(m, 1), settings.usdToRub)}` : '';
                         if (!m.supportsVision && targetSlot !== 'qa') {
                           onToast(
-                            `${m.id} → ${targetSlot}: у модели нет пометки vision, фото могут не разбираться`,
+                            `${m.id} → ${targetSlot}: у модели нет пометки vision, фото могут не разбираться${priceNote}`,
+                            'err'
+                          );
+                        } else if (isExpensive(costRub, 5)) {
+                          onToast(
+                            `${m.id} → ${targetSlot}: дорогая модель${priceNote}`,
                             'err'
                           );
                         } else {
-                          onToast(`Назначена ${m.id} → ${targetSlot}`, 'ok');
+                          onToast(`Назначена ${m.id} → ${targetSlot}${priceNote}`, 'ok');
                         }
                       }}
                     >
@@ -277,6 +336,7 @@ export function SettingsScreen({ settings, onSave, onToast, onCheckUpdate }: Pro
                           .filter(Boolean)
                           .join(' · ') || 'выбрать'}
                       </span>
+                      <ModelPrice model={m} usdToRub={settings.usdToRub} />
                     </button>
                   ))}
                 </div>
@@ -369,6 +429,20 @@ export function SettingsScreen({ settings, onSave, onToast, onCheckUpdate }: Pro
               </label>
             </div>
 
+            <label class="field">
+              <span class="field-label">Курс USD→RUB (для оценки цены разбора)</span>
+              <input
+                type="number"
+                min={1}
+                max={1000}
+                step={0.1}
+                value={settings.usdToRub}
+                onInput={(e) =>
+                  update('usdToRub', Math.max(1, Math.min(1000, Number(e.currentTarget.value) || 95)))
+                }
+              />
+            </label>
+
             <label class="field-inline">
               <span>Режим Mock (без запросов в сеть)</span>
               <input
@@ -420,6 +494,23 @@ export function SettingsScreen({ settings, onSave, onToast, onCheckUpdate }: Pro
           </summary>
           <div class="accordion-body">
             <label class="field">
+              <span class="field-label">Голос озвучки (русские голоса устройства)</span>
+              <select
+                value={settings.ttsVoice}
+                onChange={(e) => update('ttsVoice', e.currentTarget.value)}
+              >
+                <option value="">Автоматически (первый русский)</option>
+                {voices.map((voice) => (
+                  <option key={voice.name} value={voice.name}>
+                    {voice.name} · {voice.lang}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button type="button" class="btn" onClick={handleTestVoice}>
+              Проверить голос
+            </button>
+            <label class="field">
               <span class="field-label">Скорость озвучки</span>
               <input
                 type="number"
@@ -441,7 +532,9 @@ export function SettingsScreen({ settings, onSave, onToast, onCheckUpdate }: Pro
               />
             </label>
             <p class="hint">
-              Выбор голоса и кнопка удержания появятся на этапе M4. Режим нажатия фиксирован: держи и говори.
+              {sttSupported()
+                ? 'Распознавание речи доступно в этом браузере: держи круглую кнопку и говори.'
+                : 'В этом браузере нет распознавания речи (Firefox его не поддерживает). ПТТ остаётся, но вопрос придётся вписать текстом; озвучка ответов работает.'}
             </p>
           </div>
         </details>

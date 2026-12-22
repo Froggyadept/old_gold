@@ -1,4 +1,4 @@
-import type { RefObject } from 'preact';
+import type { ComponentChildren, RefObject } from 'preact';
 import type { AnalysisMode, ProfileId } from '../types';
 
 interface Props {
@@ -8,17 +8,16 @@ interface Props {
   torch: { supported: boolean; on: boolean };
   profile: ProfileId;
   analysisMode: AnalysisMode;
-  canRepeat: boolean;
   onToggleTorch: () => void;
   onChangeFacing: () => void;
   onRetry: () => void;
-  onRepeat: () => void;
-  onCapture: () => void;
   onVideoReady: () => void;
   onProfile: (next: ProfileId) => void;
+  /** Строка управления: [Повторить] (ПТТ) [Кадр]. */
+  controls: ComponentChildren;
 }
 
-/** Режим А: видоискатель, профиль, «Повторить» и «Кадр». */
+/** Режим А: видоискатель, профиль и нижние кнопки с ПТТ в центре (ТЗ §7.1). */
 export function CameraLiveView({
   videoRef,
   ready,
@@ -26,14 +25,12 @@ export function CameraLiveView({
   torch,
   profile,
   analysisMode,
-  canRepeat,
   onToggleTorch,
   onChangeFacing,
   onRetry,
-  onRepeat,
-  onCapture,
   onVideoReady,
-  onProfile
+  onProfile,
+  controls
 }: Props) {
   return (
     <>
@@ -101,22 +98,10 @@ export function CameraLiveView({
           >
             Радио
           </button>
-          <span class="profile-mode">{analysisMode === 'collage' ? 'коллаж' : 'по одному'}</span>        </div>
-
-        <div class="camera-controls">
-          <button type="button" class="btn" disabled={!canRepeat} onClick={onRepeat}>
-            Повторить
-          </button>
-          <button
-            type="button"
-            class="btn capture"
-            disabled={!ready || !!error}
-            onClick={onCapture}
-          >
-            Кадр
-          </button>
+          <span class="profile-mode">{analysisMode === 'collage' ? 'коллаж' : 'по одному'}</span>
         </div>
-        <p class="camera-status">Голос и озвучка подключатся на этапе M4</p>
+
+        {controls}
       </div>
     </>
   );

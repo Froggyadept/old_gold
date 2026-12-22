@@ -1,13 +1,19 @@
-import { useCallback, useEffect, useMemo, useState } from 'preact/hooks';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { AppSettings, Item } from '../types';
 import { db } from '../lib/db';
 import { refineItem, rescanBatch } from '../lib/refine';
+import { addVoiceNote, askAboutItem } from '../lib/ask';
+import { buildItemSpeech, takeResultSpeech } from '../lib/voice';
+import { usePtt } from '../components/usePtt';
+import { VoiceDock } from '../components/VoiceDock';
+import { ItemFields, ItemLists, asString } from '../components/ItemDetails';
 import { navigate } from '../router';
 
 interface Props {
   itemId?: string;
   settings: AppSettings;
   onToast: (text: string, kind?: 'info' | 'ok' | 'err') => void;
+  onSave: (next: AppSettings) => void;
 }
 
 function confidencePct(value: number | null | undefined): number {
@@ -15,69 +21,17 @@ function confidencePct(value: number | null | undefined): number {
   return Math.max(0, Math.min(100, Math.round(value * 100)));
 }
 
-function asString(value: unknown): string {
-  if (value === null || value === undefined) return '';
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  return '';
-}
-
-function asList(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.map((entry) => asString(entry)).filter(Boolean);
-}
-
-function PriceRow({ label, price }: { label: string; price: unknown }) {
-  if (!price || typeof price !== 'object') return null;
-  const p = price as { low?: unknown; likely?: unknown; high?: unknown; basis?: unknown };
-  const low = asString(p.low);
-  const likely = asString(p.likely);
-  const high = asString(p.high);
-  if (!low && !likely && !high) return null;
-  return (
-    <p class="hint">
-      {label}: {low || '—'}–{high || '—'} ₽, вероятно {likely || '—'} ₽
-      {asString(p.basis) ? ` · ${asString(p.basis)}` : ''}
-    </p>
-  );
-}
-
-function Field({ label, value }: { label: string; value: unknown }) {
-  const text = asString(value);
-  if (!text) return null;
-  return (
-    <p class="hint">
-      <strong>{label}:</strong> {text}
-    </p>
-  );
-}
-
-function ListBlock({ label, items }: { label: string; items: string[] }) {
-  if (items.length === 0) return null;
-  return (
-    <div>
-      <p class="hint">
-        <strong>{label}:</strong>
-      </p>
-      <ul class="item-list">
-        {items.map((entry, index) => (
-          <li key={`${label}-${index}`}>{entry}</li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-/** Карточка предмета: разбор, вердикт, confidence, группа, сырой JSON. */
-export function ItemScreen({ itemId, settings, onToast }: Props) {
+/** Карточка предмета: разбор, вердикт, confidence, группа, голос, сырой JSON. */
+export function ItemScreen({ itemId, settings, onToast, onSave }: Props) {
   const [item, setItem] = useState<Item | null>(null);
   const [batch, setBatch] = useState<Item[]>([]);
   const [photoUrl, setPhotoUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [rawOpen, setRawOpen] = useState(false);
+  const [pttMode, setPttMode] = useState<'ask' | 'note'>('ask');
 
-  const load = useCallback(async (id: string | undefined) => {
+  const load = useCallback(async (id: string | undefined): Promise<Item | null> => {
     setLoading(true);
     const found = id ? await db.items.get(id) : undefined;
     setItem(found ?? null);
@@ -89,6 +43,7 @@ export function ItemScreen({ itemId, settings, onToast }: Props) {
       setBatch(found ? [found] : []);
     }
     setLoading(false);
+    return found ?? null;
   }, []);
 
   useEffect(() => {
@@ -117,7 +72,7 @@ export function ItemScreen({ itemId, settings, onToast }: Props) {
     };
   }, [item?.id, item?.photoIds]);
 
-  const parsed = item?.analysis?.parsed as Record<string, unknown> | null | undefined;
+  const parsed = item?.analysis?.parsed as (Record<string, unknown> & { spoken_summary?: unknown }) | null | undefined;
   const confidence = confidencePct(
     item?.analysis?.confidence ?? (parsed?.confidence as number | undefined)
   );
@@ -125,6 +80,49 @@ export function ItemScreen({ itemId, settings, onToast }: Props) {
   const profile = item?.analysis?.profile ?? 'universal';
   const spoken = useMemo(() => asString(parsed?.spoken_summary), [parsed]);
   const title = item?.title ?? 'Предмет';
+  const notes = item?.voiceNotes ?? [];
+
+  /** Вопрос или заметка: один ПТТ, режим переключается рядом. */
+  const voice = usePtt({
+    contextLabel:
+      pttMode === 'note'
+        ? 'Держи и говори — заметка'
+        : `Спросить про «${title.length > 22 ? `${title.slice(0, 22)}…` : title}»`,
+    speakAnswer: settings.autoSpeak && pttMode === 'ask',
+    ttsRate: settings.ttsRate,
+    ttsVoice: settings.ttsVoice,
+    onToast,
+    onAsk: async (question) => {
+      if (!item) return null;
+      if (pttMode === 'note') {
+        const updated = await addVoiceNote(item, question);
+        if (!updated) return null;
+        setItem(updated);
+        onToast('Заметка сохранена', 'ok');
+        return null;
+      }
+      const { outcome, error } = await askAboutItem(settings, item, question, settings.askWithPhoto);
+      if (!outcome) throw new Error(error ?? 'Не удалось спросить');
+      const fresh = await db.items.get(item.id);
+      if (fresh) {
+        const updated = await addVoiceNote(fresh, `Вопрос: ${question}\n${outcome.text}`);
+        if (updated) setItem(updated);
+      }
+      return { text: outcome.text };
+    }
+  });
+
+  // Автоозвучка разбора (§8): камера кладёт очередь реплик, карточка её забирает.
+  const spokenIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!item || loading) return;
+    if (spokenIdRef.current === item.id) return;
+    spokenIdRef.current = item.id;
+    const queued = takeResultSpeech();
+    if (!settings.autoSpeak) return;
+    const lines = queued && queued.length > 0 ? queued : [buildItemSpeech(item)];
+    voice.speakLines(lines);
+  }, [item?.id, loading]);
 
   const handleRefine = async () => {
     if (!item || busy) return;
@@ -140,7 +138,8 @@ export function ItemScreen({ itemId, settings, onToast }: Props) {
             : 'Уточнил по одиночному кропу',
           outcome.partial ? 'info' : 'ok'
         );
-        await load(item.id);
+        const fresh = await load(item.id);
+        if (fresh && settings.autoSpeak) voice.speakLines([buildItemSpeech(fresh)]);
       }
     } finally {
       setBusy(false);
@@ -160,7 +159,8 @@ export function ItemScreen({ itemId, settings, onToast }: Props) {
           outcome.partial ? 'Переспросил, ответ частичный' : 'Переспросил — разбор обновлён',
           outcome.partial ? 'info' : 'ok'
         );
-        await load(item.id);
+        const fresh = await load(item.id);
+        if (fresh && settings.autoSpeak) voice.speakLines([buildItemSpeech(fresh)]);
       }
     } finally {
       setBusy(false);
@@ -269,27 +269,7 @@ export function ItemScreen({ itemId, settings, onToast }: Props) {
 
         {parsed ? (
           <>
-            <div class="card">
-              <span class="field-label">
-                Разбор · {profile === 'radio' ? 'Радио' : 'Универсальный'}
-              </span>
-              <Field label="Категория" value={parsed.category} />
-              <Field label="Бренд" value={parsed.brand} />
-              <Field label="Модель" value={parsed.model} />
-              <Field label="Год" value={parsed.year_estimate} />
-              <Field label="Тип" value={parsed.type} />
-              <Field label="Описание" value={parsed.description} />
-              <Field label="Состояние" value={parsed.condition_from_photo} />
-              <Field
-                label="Редкость"
-                value={(parsed.rarity as { level?: unknown } | undefined)?.level}
-              />
-              <Field label="Донорская ценность" value={parsed.donor_value} />
-              <Field label="BT-мод" value={parsed.bt_mod_difficulty} />
-              <PriceRow label="Цена" price={parsed.price_rub} />
-              <PriceRow label="Рабочий" price={parsed.price_working_rub} />
-              <PriceRow label="Нерабочий" price={parsed.price_broken_rub} />
-            </div>
+            <ItemFields parsed={parsed} profile={profile} />
 
             {spoken && (
               <div class="card">
@@ -298,18 +278,26 @@ export function ItemScreen({ itemId, settings, onToast }: Props) {
               </div>
             )}
 
-            <div class="card">
-              <ListBlock label="Красные флаги" items={asList(parsed.red_flags)} />
-              <ListBlock label="Проверить за 30 секунд" items={asList(parsed.check_30s)} />
-              <ListBlock label="Спросить продавца" items={asList(parsed.ask_seller)} />
-              <ListBlock label="Типовые болячки" items={asList(parsed.typical_defects)} />
-              <ListBlock label="Признаки «не брать»" items={asList(parsed.dont_buy_signs)} />
-            </div>
+            <ItemLists parsed={parsed} />
           </>
         ) : (
           <div class="card empty-state">
             <strong>Разбора пока нет</strong>
             <p class="hint">Этот предмет ещё не разбирали моделью.</p>
+          </div>
+        )}
+
+        {notes.length > 0 && (
+          <div class="card">
+            <span class="field-label">Заметки и вопросы голосом</span>
+            <div class="voice-notes">
+              {notes.map((note, index) => (
+                <p class="voice-note" key={`note-${note.createdAt}-${index}`}>
+                  <time>{new Date(note.createdAt).toLocaleString('ru-RU')}</time>
+                  {note.text}
+                </p>
+              ))}
+            </div>
           </div>
         )}
 
@@ -345,6 +333,55 @@ export function ItemScreen({ itemId, settings, onToast }: Props) {
         <button type="button" class="btn" onClick={() => navigate('camera')}>
           Вернуться к камере
         </button>
+
+        <div class="item-voice-dock">
+          <VoiceDock
+            ptt={voice}
+            compact
+            submitLabel={pttMode === 'note' ? 'Сохранить' : 'Спросить'}
+          >
+            <div class="voice-options">
+              <div class="segmented" role="group" aria-label="Что делать с голосом">
+                <button
+                  type="button"
+                  class={`segmented-item ${pttMode === 'ask' ? 'active' : ''}`}
+                  aria-pressed={pttMode === 'ask'}
+                  onClick={() => setPttMode('ask')}
+                >
+                  Спросить
+                </button>
+                <button
+                  type="button"
+                  class={`segmented-item ${pttMode === 'note' ? 'active' : ''}`}
+                  aria-pressed={pttMode === 'note'}
+                  onClick={() => setPttMode('note')}
+                >
+                  Заметка
+                </button>
+              </div>
+              {pttMode === 'ask' && (
+                <label class="field-inline">
+                  <span>С фото</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.askWithPhoto}
+                    onChange={(e) => onSave({ ...settings, askWithPhoto: e.currentTarget.checked })}
+                  />
+                </label>
+              )}
+              <button
+                type="button"
+                class="btn"
+                onClick={() => voice.speakLines([buildItemSpeech(item)])}
+              >
+                Озвучить заново
+              </button>
+              <button type="button" class="btn" onClick={voice.cancel}>
+                Стоп
+              </button>
+            </div>
+          </VoiceDock>
+        </div>
       </div>
     </section>
   );

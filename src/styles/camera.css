@@ -14,7 +14,7 @@
 }
 
 .camera-live {
-  grid-template-rows: minmax(0, 1fr) auto auto auto;
+  grid-template-rows: minmax(0, 1fr) auto auto;
 }
 
 .camera-frames-layout {
@@ -143,28 +143,46 @@
   color: var(--accent);
 }
 
-/* Кнопки растягиваются на всю ширину: место по центру зарезервировано
-   под ПТТ, который появится на этапе M4. */
+/* Кнопки растягиваются на всю ширину: в центре — ПТТ (ТЗ §7.1),
+   кнопки занимают по стороне от него. */
 .camera-controls {
   display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3) calc(var(--space-2) + env(safe-area-inset-bottom));
   background: var(--surface);
 }
 
-.camera-controls > .btn {
-  flex: 1 1 0;
+.camera-controls-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.camera-controls-side {
+  display: flex;
+  min-width: 0;
+}
+
+.camera-controls-side > .btn {
+  flex: 1 1 auto;
   min-width: 0;
 }
 
 .camera-controls .capture {
-  flex: 1.4 1 0;
   min-height: 64px;
   font-size: 1rem;
   background: var(--accent);
   border-color: var(--accent);
   color: #fff;
+}
+
+/* Подпись ПТТ на камере — одна строка по центру, высота зарезервирована. */
+.camera-voice-caption {
+  min-height: 2.7em;
+  padding: 0 var(--space-2);
+  font-size: 0.76rem;
 }
 
 .camera-status {

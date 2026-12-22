@@ -1,0 +1,340 @@
+/* Кнопка ПТТ и голосовые состояния (ТЗ §8). */
+
+.ptt {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  min-height: 96px;
+}
+
+.ptt.compact {
+  min-height: 88px;
+}
+
+.ptt-button {
+  position: relative;
+  flex: 0 0 auto;
+  width: 96px;
+  height: 96px;
+  border-radius: 50%;
+  border: 2px solid var(--accent);
+  background: radial-gradient(circle at 50% 35%, #2b3550, #151a26);
+  color: #fff;
+  font-family: inherit;
+  font-size: 2rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  /* Долгое нажатие не должно выделять текст и открывать меню. */
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 120ms ease, border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.ptt.compact .ptt-button {
+  width: 88px;
+  height: 88px;
+}
+
+.ptt-button:disabled {
+  opacity: 0.75;
+  cursor: progress;
+}
+
+/* «Дыхание» в покое: мягкое свечение. */
+.ptt-button.state-idle {
+  animation: ptt-breathe 3.2s ease-in-out infinite;
+}
+
+.ptt-ring {
+  position: absolute;
+  inset: -6px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  pointer-events: none;
+}
+
+.ptt-button.state-listening {
+  border-color: var(--accent);
+  transform: scale(1.04);
+}
+
+.ptt-button.state-listening .ptt-ring {
+  border-color: rgba(79, 140, 255, 0.55);
+  animation: ptt-pulse 1.4s ease-out infinite;
+}
+
+.ptt-button.state-cancel-armed {
+  border-color: var(--err);
+  background: radial-gradient(circle at 50% 35%, #4a2028, #1b1114);
+  color: var(--err);
+}
+
+.ptt-button.state-cancel-armed .ptt-ring {
+  border-color: rgba(255, 92, 92, 0.7);
+  animation: ptt-pulse 0.9s ease-out infinite;
+}
+
+.ptt-button.state-thinking .ptt-ring {
+  border: 2px solid rgba(79, 140, 255, 0.2);
+  border-top-color: var(--accent);
+  inset: 2px;
+  animation: ptt-spin 1s linear infinite;
+}
+
+.ptt-button.state-speaking {
+  border-color: var(--ok);
+}
+
+.ptt-button.state-error {
+  border-color: var(--err);
+  animation: ptt-shake 320ms ease;
+}
+
+/* Микрофон из чистого CSS. */
+.ptt-mic {
+  width: 18px;
+  height: 26px;
+  border-radius: 9px;
+  border: 2px solid currentColor;
+  border-bottom: none;
+  background: linear-gradient(to bottom, transparent 60%, currentColor 60%, currentColor 62%, transparent 62%);
+  position: relative;
+}
+
+.ptt-mic::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -8px;
+  width: 22px;
+  height: 10px;
+  border: 2px solid currentColor;
+  border-top: none;
+  border-radius: 0 0 12px 12px;
+  transform: translateX(-50%);
+}
+
+/* Клавиатура — значок для режима без STT. */
+.ptt-keyboard {
+  width: 28px;
+  height: 20px;
+  border: 2px solid currentColor;
+  border-radius: 4px;
+  background-image: repeating-linear-gradient(
+    to right,
+    currentColor 0 3px,
+    transparent 3px 7px
+  );
+  background-size: 100% 3px;
+  background-position: 0 4px;
+  background-repeat: repeat-y;
+}
+
+.ptt-spinner {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 3px solid rgba(255, 255, 255, 0.25);
+  border-top-color: var(--accent);
+  animation: ptt-spin 0.9s linear infinite;
+}
+
+/* Эквалайзер для состояния «Говорю…». */
+.ptt-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 4px;
+  height: 26px;
+}
+
+.ptt-bars i {
+  width: 4px;
+  height: 100%;
+  background: var(--ok);
+  border-radius: 2px;
+  animation: ptt-bar 0.9s ease-in-out infinite;
+}
+
+.ptt-bars i:nth-child(2) { animation-delay: 0.15s; }
+.ptt-bars i:nth-child(3) { animation-delay: 0.3s; }
+.ptt-bars i:nth-child(4) { animation-delay: 0.45s; }
+
+.ptt-caption {
+  margin: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 0.85rem;
+  line-height: 1.35;
+  color: var(--muted);
+  text-align: center;
+  /* Резервируем высоту: панель не должна «прыгать» между состояниями. */
+  min-height: 2.7em;
+  overflow-wrap: anywhere;
+}
+
+.ptt-caption.state-listening,
+.ptt-caption.state-cancel-armed {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.ptt-caption.state-cancel-armed {
+  color: var(--err);
+}
+
+.ptt-fallback {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* Панель вопроса на карточке: ПТТ + подпись + последний ответ. */
+.voice-dock {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  min-width: 0;
+}
+
+.voice-dock-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.voice-dock-side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.voice-dock-caption {
+  text-align: left;
+  min-height: 2.7em;
+}
+
+.voice-answer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-2);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+/* Фиксированная по смыслу панель действий внизу карточки: ПТТ всегда под рукой. */
+.item-voice-dock {
+  position: sticky;
+  bottom: calc(-1 * var(--space-3));
+  z-index: var(--z-panels);
+  margin: 0 calc(-1 * var(--space-3));
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  box-shadow: 0 -8px 20px rgba(0, 0, 0, 0.35);
+}
+
+.item-voice-dock .voice-dock {
+  border: none;
+  padding: 0;
+  background: transparent;
+}
+
+.voice-options {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.voice-notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.voice-note {
+  margin: 0;
+  padding: var(--space-2);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 0.82rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.voice-note time {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 0.68rem;
+  color: var(--muted);
+}
+
+@keyframes ptt-breathe {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(79, 140, 255, 0.0), 0 0 18px rgba(79, 140, 255, 0.22); }
+  50% { box-shadow: 0 0 0 6px rgba(79, 140, 255, 0.06), 0 0 26px rgba(79, 140, 255, 0.34); }
+}
+
+@keyframes ptt-pulse {
+  0% { transform: scale(0.92); opacity: 0.9; }
+  100% { transform: scale(1.28); opacity: 0; }
+}
+
+@keyframes ptt-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes ptt-bar {
+  0%, 100% { transform: scaleY(0.35); }
+  50% { transform: scaleY(1); }
+}
+
+@keyframes ptt-shake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-4px); }
+  75% { transform: translateX(4px); }
+}
+
+/* При reduced motion движения нет — только смена цвета/контура. */
+@media (prefers-reduced-motion: reduce) {
+  .ptt-button,
+  .ptt-button.state-idle,
+  .ptt-button.state-error,
+  .ptt-ring,
+  .ptt-bars i,
+  .ptt-spinner {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .ptt-button.state-listening .ptt-ring {
+    border-color: var(--accent);
+    transform: none;
+  }
+
+  .ptt-button.state-cancel-armed .ptt-ring {
+    border-color: var(--err);
+    transform: none;
+  }
+}

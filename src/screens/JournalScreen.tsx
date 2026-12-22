@@ -1,12 +1,19 @@
 import { useEffect, useState } from 'preact/hooks';
 import type { Item } from '../types';
-import { db } from '../lib/db';
+import { db, deleteItem } from '../lib/db';
 import { navigate } from '../router';
 
-/** Черновой список: полноценные фильтры, сводка и экспорт — этап M5. */
+/** Черновой список: фильтры, сводка и экспорт — этап M5. Удаление карточек уже здесь. */
 export function JournalScreen() {
   const [items, setItems] = useState<Item[]>([]);
   const [loading, setLoading] = useState(true);
+  const [pending, setPending] = useState<Item | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const reload = async () => {
+    const list = await db.items.orderBy('createdAt').reverse().toArray();
+    setItems(list);
+  };
 
   useEffect(() => {
     let alive = true;
@@ -21,6 +28,18 @@ export function JournalScreen() {
       alive = false;
     };
   }, []);
+
+  const confirmDelete = async () => {
+    if (!pending || busy) return;
+    setBusy(true);
+    try {
+      await deleteItem(pending.id);
+      setPending(null);
+      await reload();
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const scans = items.filter((item) => item.status === 'скан').length;
 
@@ -51,9 +70,37 @@ export function JournalScreen() {
               {scans > 0 ? `, новых сканов: ${scans}` : ''}. Открой карточку, чтобы посмотреть
               разбор.
             </p>
+
+            {pending && (
+              <div class="card partial-banner" role="alertdialog" aria-label="Подтверждение удаления">
+                <strong>Удалить карточку?</strong>
+                <p class="hint">
+                  «{pending.title}» и её фото будут удалены без возможности вернуть.
+                </p>
+                <div class="camera-panel-row">
+                  <button
+                    type="button"
+                    class="btn"
+                    disabled={busy}
+                    onClick={() => setPending(null)}
+                  >
+                    Отмена
+                  </button>
+                  <button
+                    type="button"
+                    class="btn danger"
+                    disabled={busy}
+                    onClick={() => void confirmDelete()}
+                  >
+                    {busy ? 'Удаляю…' : 'Удалить'}
+                  </button>
+                </div>
+              </div>
+            )}
+
             <ul class="journal-list">
               {items.map((item) => (
-                <li key={item.id}>
+                <li key={item.id} class="journal-entry">
                   <button
                     type="button"
                     class="journal-row"
@@ -67,6 +114,15 @@ export function JournalScreen() {
                       </span>
                     </span>
                     <span class="badge">{item.status}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="btn icon journal-delete"
+                    aria-label={`Удалить карточку «${item.title}»`}
+                    disabled={busy}
+                    onClick={() => setPending(item)}
+                  >
+                    Удалить
                   </button>
                 </li>
               ))}

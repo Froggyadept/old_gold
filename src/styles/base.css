@@ -239,6 +239,12 @@ textarea:focus {
   color: #fff;
 }
 
+.btn.danger {
+  background: rgba(255, 92, 92, 0.16);
+  border-color: var(--err);
+  color: var(--err);
+}
+
 .badge {
   display: inline-flex;
   align-items: center;
@@ -416,6 +422,24 @@ textarea:focus {
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+}
+
+/* Список моделей трёхстрочный: id, теги, цена. Цена важна, чтобы не
+   назначить случайно сверхдорогую модель. */
+.model-row {
+  flex-wrap: wrap;
+}
+
+.model-row-price {
+  flex-basis: 100%;
+  font-family: inherit;
+  color: var(--muted);
+  font-size: 0.7rem;
+}
+
+.model-row-price.expensive {
+  color: var(--err);
+  font-weight: 600;
 }
 
 .model-row-meta {

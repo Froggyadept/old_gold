@@ -113,6 +113,19 @@
   gap: var(--space-2);
 }
 
+.journal-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-2);
+  align-items: stretch;
+}
+
+.journal-delete {
+  align-self: stretch;
+  color: var(--err);
+  border-color: var(--err);
+}
+
 .journal-row {
   width: 100%;
   min-height: var(--touch-min);

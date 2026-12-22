@@ -34,6 +34,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   quotaWarnPct: 80,
   prompts: { ...DEFAULT_PROMPTS },
   mockMode: false,
+  usdToRub: 95,
+  askWithPhoto: false,
   ttsVoice: '',
   ttsRate: 1.0,
   autoSpeak: true
@@ -98,8 +100,28 @@ export async function saveSettings(next: AppSettings): Promise<void> {
   await db.settings.put({ key: SETTINGS_KEY, value: next });
 }
 
-const LAST_ERROR_KEY = 'last_gateway_error';
+/**
+ * Удаляет карточку и её фото, если они больше не нужны другим карточкам.
+ * Возвращает число удалённых фото.
+ */
+export async function deleteItem(itemId: string): Promise<number> {
+  const item = await db.items.get(itemId);
+  if (!item) return 0;
+  const photoIds = item.photoIds ?? [];
+  await db.items.delete(itemId);
+  const rest = await db.items.toArray();
+  let removedPhotos = 0;
+  for (const photoId of photoIds) {
+    const stillUsed = rest.some((entry) => (entry.photoIds ?? []).includes(photoId));
+    if (!stillUsed) {
+      await db.photos.delete(photoId);
+      removedPhotos += 1;
+    }
+  }
+  return removedPhotos;
+}
 
+const LAST_ERROR_KEY = 'last_gateway_error';
 export interface LastGatewayError {
   ts: number;
   status: number;

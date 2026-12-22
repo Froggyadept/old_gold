@@ -222,7 +222,10 @@ const EMPTY_MODEL_INFO: Omit<GatewayModelInfo, 'id'> = {
   supportsTemperature: true,
   supportsJsonMode: true,
   supportsReasoning: false,
-  reasoningMandatory: false
+  reasoningMandatory: false,
+  inputPricePer1m: null,
+  outputPricePer1m: null,
+  priceCurrency: null
 };
 
 export async function fetchModels(settings: AppSettings): Promise<GatewayModelInfo[]> {
@@ -263,6 +266,23 @@ export async function fetchModels(settings: AppSettings): Promise<GatewayModelIn
       const maxCompletionTokens =
         typeof maxTokensRaw === 'number' && Number.isFinite(maxTokensRaw) ? maxTokensRaw : null;
 
+      const num = (value: unknown): number | null =>
+        typeof value === 'number' && Number.isFinite(value) ? value : null;
+      // Каталог KodikRouter отдаёт цены сразу за 1M токенов (input_price_per_1m).
+      // OpenRouter-подобные шлюзы могут прислать цену за токен — приводим к 1M.
+      const pricePer1m = (raw: unknown): number | null => {
+        const n = num(raw);
+        if (n === null) return null;
+        return n > 0 && n < 0.01 ? n * 1_000_000 : n;
+      };
+      const inputPricePer1m = pricePer1m(rec.input_price_per_1m ?? rec.inputPricePer1m);
+      const outputPricePer1m = pricePer1m(rec.output_price_per_1m ?? rec.outputPricePer1m);
+      const priceCurrencyRaw = rec.price_currency ?? rec.priceCurrency;
+      const priceCurrency = typeof priceCurrencyRaw === 'string' ? priceCurrencyRaw : null;
+      const contextRaw = rec.context_window ?? rec.context_length ?? rec.contextLength;
+      const contextLength =
+        typeof contextRaw === 'number' && Number.isFinite(contextRaw) ? contextRaw : null;
+
       const arch = rec.architecture as Record<string, unknown> | undefined;
       const inputMods = arch?.input_modalities ?? rec.input_modalities ?? rec.modalities;
       const supportsVision =
@@ -292,7 +312,11 @@ export async function fetchModels(settings: AppSettings): Promise<GatewayModelIn
         supportsTemperature: params.length === 0 || params.includes('temperature'),
         supportsJsonMode: params.length === 0 || params.includes('response_format'),
         supportsReasoning,
-        reasoningMandatory
+        reasoningMandatory,
+        contextLength,
+        inputPricePer1m,
+        outputPricePer1m,
+        priceCurrency
       };
     })
     .filter((m): m is GatewayModelInfo => m !== null)
@@ -657,8 +681,74 @@ export function isReasoningModel(
     /thinking/i.test(model);
 }
 
-export async function testConnection(
+/** Лимит ответа голосового вопроса (ТЗ §9.3: qa — 400 токенов). */
+export const ASK_MAX_TOKENS = 400;
+
+export interface AskParams {
+  question: string;
+  /** Контекст: JSON карточки предмета (без фото) или текст сцены. */
+  context?: string | null;
+  /** Фото: уходит только при включённом «С фото» (ТЗ §7.3). */
+  image?: AnalyzeImage | null;
+  model?: string;
+}
+
+function buildAskMessages(params: AskParams): unknown[] {
+  const messages: unknown[] = [];
+  const context = String(params.context || '').trim();
+  if (context) {
+    messages.push({
+      role: 'system',
+      content: `Контекст предмета (JSON разбора, может быть неполным):\n${context}`
+    });
+  }
+  const question = params.question.trim();
+  if (params.image) {
+    messages.push({
+      role: 'user',
+      content: [
+        { type: 'text', text: question },
+        { type: 'image_url', image_url: { url: params.image.dataUrl } }
+      ]
+    });
+  } else {
+    messages.push({ role: 'user', content: question });
+  }
+  return messages;
+}
+
+/**
+ * Голосовой вопрос к шлюзу (ТЗ §8, §9.1): профиль qa, 400 токенов, temperature 0.4.
+ * Ответ — обычный текст для озвучки, без JSON.
+ */
+export async function askQuestion(
   settings: AppSettings,
+  params: AskParams
+): Promise<GatewayChatResult> {
+  const model =
+    (params.model ?? settings.models.qa ?? '').trim() ||
+    settings.models.universal.trim() ||
+    settings.models.radio.trim();
+  const systemPrompt = settings.prompts.qa || DEFAULT_PROMPTS.qa;
+  const messages = buildAskMessages(params);
+  const catalog = settings.modelCatalog?.[model];
+  const reasoningModel = isReasoningModel(model, settings.modelCatalog);
+
+  return chatCompletions(settings, {
+    kind: 'ask',
+    profile: 'qa',
+    model,
+    messages: [{ role: 'system', content: systemPrompt }, ...messages],
+    maxTokens: reasoningModel ? 1600 : ASK_MAX_TOKENS,
+    temperature: 0.4,
+    jsonMode: false,
+    skipTemperature: catalog?.supportsTemperature === false,
+    reasoningOff: reasoningModel,
+    fallbackMaxTokens: reasoningModel ? 4000 : ASK_MAX_TOKENS
+  });
+}
+
+export async function testConnection(  settings: AppSettings,
   model: string
 ): Promise<GatewayChatResult> {
   return chatCompletions(settings, {

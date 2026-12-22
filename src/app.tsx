@@ -140,7 +140,12 @@ export function App() {
             onCheckUpdate={handleCheckUpdate}
           />
         ) : (
-          <ItemScreen itemId={route.itemId} settings={settings} onToast={pushToast} />
+          <ItemScreen
+            itemId={route.itemId}
+            settings={settings}
+            onToast={pushToast}
+            onSave={handleSaveSettings}
+          />
         )}
       </div>
       <BottomNav active={route.name} />
