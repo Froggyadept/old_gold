@@ -98,8 +98,35 @@ export async function saveSettings(next: AppSettings): Promise<void> {
   await db.settings.put({ key: SETTINGS_KEY, value: next });
 }
 
-export async function ensurePersistentStorage(): Promise<boolean> {
+const LAST_ERROR_KEY = 'last_gateway_error';
+
+export interface LastGatewayError {
+  ts: number;
+  status: number;
+  kind: string;
+  model: string;
+  message: string;
+}
+
+/** Последняя ошибка шлюза — для диагностики из Настроек. */
+export async function saveLastGatewayError(entry: Omit<LastGatewayError, 'ts'>): Promise<void> {
   try {
+    await db.meta.put({ key: LAST_ERROR_KEY, value: { ...entry, ts: Date.now() } });
+  } catch {
+    // Диагностика не должна ломать основной поток
+  }
+}
+
+export async function loadLastGatewayError(): Promise<LastGatewayError | null> {
+  try {
+    const row = await db.meta.get(LAST_ERROR_KEY);
+    return (row?.value as LastGatewayError | undefined) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function ensurePersistentStorage(): Promise<boolean> {  try {
     if (navigator.storage?.persist) {
       return await navigator.storage.persist();
     }

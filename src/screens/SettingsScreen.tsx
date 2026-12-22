@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'preact/hooks';
 import type { AppSettings, GatewayModelInfo, ProfileId } from '../types';
 import { DEFAULT_PROMPTS } from '../lib/prompts';
 import { fetchModels, testConnection } from '../lib/gateway';
+import { loadLastGatewayError, type LastGatewayError } from '../lib/db';
 
 interface Props {
   settings: AppSettings;
@@ -21,6 +22,17 @@ export function SettingsScreen({ settings, onSave, onToast, onCheckUpdate }: Pro
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<string>('');
   const [storageInfo, setStorageInfo] = useState<string>('Замеряю…');
+  const [lastError, setLastError] = useState<LastGatewayError | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    loadLastGatewayError().then((err) => {
+      if (alive) setLastError(err);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -239,7 +251,14 @@ export function SettingsScreen({ settings, onSave, onToast, onCheckUpdate }: Pro
                       class="model-row"
                       onClick={() => {
                         updateModel(targetSlot, m.id);
-                        onToast(`Назначена ${m.id} → ${targetSlot}`, 'ok');
+                        if (!m.supportsVision && targetSlot !== 'qa') {
+                          onToast(
+                            `${m.id} → ${targetSlot}: у модели нет пометки vision, фото могут не разбираться`,
+                            'err'
+                          );
+                        } else {
+                          onToast(`Назначена ${m.id} → ${targetSlot}`, 'ok');
+                        }
                       }}
                     >
                       <span class="model-row-id">{m.id}</span>
@@ -285,6 +304,15 @@ export function SettingsScreen({ settings, onSave, onToast, onCheckUpdate }: Pro
               {testing ? 'Проверка…' : 'Проверить подключение'}
             </button>
             {testResult && <p class="hint">{testResult}</p>}
+
+            {lastError && (
+              <p class="hint">
+                Последняя ошибка: {lastError.message}
+                {' · '}
+                {lastError.kind} · {lastError.model || 'модель не задана'} ·{' '}
+                {new Date(lastError.ts).toLocaleString('ru-RU')}
+              </p>
+            )}
           </div>
         </details>
 

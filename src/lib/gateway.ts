@@ -8,7 +8,7 @@ import type {
   ProfileId,
   TokenUsage
 } from '../types';
-import { db } from './db';
+import { db, saveLastGatewayError } from './db';
 import { DEFAULT_PROMPTS, buildAnalyzeUserText } from './prompts';
 
 const DEFAULT_TIMEOUT_MS = 60_000;
@@ -44,6 +44,48 @@ export function mapHttpError(status: number, isNetwork: boolean): string {
   return `Ошибка шлюза (HTTP ${status})`;
 }
 
+/**
+ * Достаёт человекочитаемое пояснение из тела ошибки шлюза
+ * ({error:{message}}, {error:"..."} или {message:"..."}).
+ */
+export function extractServerErrorDetail(rawText: string, secret = ''): string {
+  let detail = '';
+  try {
+    const data = JSON.parse(rawText) as Record<string, unknown>;
+    const err = data.error;
+    if (typeof err === 'string') {
+      detail = err;
+    } else if (err && typeof err === 'object') {
+      const rec = err as Record<string, unknown>;
+      if (typeof rec.message === 'string') detail = rec.message;
+      else if (typeof rec.code === 'string') detail = rec.code;
+    } else if (typeof data.message === 'string') {
+      detail = data.message;
+    } else if (typeof data.detail === 'string') {
+      detail = data.detail;
+    }
+  } catch {
+    detail = rawText;
+  }
+  const clean = redactSecret(detail, secret).replace(/\s+/g, ' ').trim();
+  if (!clean || clean.startsWith('<')) return '';
+  return clean.length > 240 ? `${clean.slice(0, 239)}…` : clean;
+}
+
+/** Короткая подсказка владельцу по частым причинам HTTP 400. */
+export function hintForBadRequest(detail: string): string {
+  const d = detail.toLowerCase();
+  if (/max_tokens|max_completion_tokens/.test(d)) {
+    return 'превышен лимит токенов модели';
+  }
+  if (/image|vision|multimodal|modalit|изображен/.test(d)) {
+    return 'модель не принимает изображения — нужна модель с пометкой vision';
+  }
+  if (/temperature/.test(d)) return 'модель не принимает temperature';
+  if (/response_format|json/.test(d)) return 'модель не поддерживает JSON-режим';
+  return '';
+}
+
 async function fetchJsonWithTimeout(
   url: string,
   init: RequestInit,
@@ -66,12 +108,12 @@ async function fetchJsonWithTimeout(
     }
 
     if (!res.ok) {
-      const safe = redactSecret(rawText.slice(0, 200), secret);
       const baseMsg = mapHttpError(res.status, false);
-      const detail = res.status === 400 && safe.includes('max_tokens_exceeded')
-        ? ' (превышен лимит max_completion_tokens модели)'
-        : '';
-      throw new GatewayError(`${baseMsg}${detail}`, res.status, false);
+      const serverDetail = res.status === 400 ? extractServerErrorDetail(rawText, secret) : '';
+      const hint = res.status === 400 ? hintForBadRequest(serverDetail) : '';
+      const detail = serverDetail ? `: ${serverDetail}` : hint ? ` (${hint})` : '';
+      const suffix = serverDetail && hint ? ` (${hint})` : '';
+      throw new GatewayError(`${baseMsg}${detail}${suffix}`, res.status, false);
     }
 
     return { status: res.status, data, latencyMs, rawText };
@@ -342,6 +384,13 @@ export async function chatCompletions(
     return { content, usage, latencyMs: resp.latencyMs, model, finishReason, reasoningExhausted };
   } catch (err) {
     const msg = err instanceof Error ? redactSecret(err.message, key) : 'Неизвестная ошибка';
+    const status = err instanceof GatewayError ? err.status : 0;
+    await saveLastGatewayError({
+      status,
+      kind: options.kind,
+      model: options.model,
+      message: msg
+    });
     await logCall({
       kind: options.kind,
       profile: options.profile,
