@@ -32,3 +32,16 @@
 - При выборе модели из каталога без `vision` для universal/radio показывается предупреждение.
 - Проверено: `npm run check` — 45 тестов (добавлен `tests/gateway.test.ts` на разбор тела ошибки и подсказки), tsc/eslint/сборка зелёные; локальный стаб: 400 с `{"error":{"message":"…"}}` доходит до тоста целиком, ключ в тексте скрыт.
 - Причина 400 пока не подтверждена: нужен текст ответа шлюза с телефона (тост или «Настройки → Последняя ошибка»).
+
+## M3 hotfix 2. Разбор на телефоне через adb + Chrome DevTools (2026-12-22)
+
+- **Как смотрел телефон:** поставлен портативный Android platform-tools (`adb.exe` 37.0.3, `E:\baraholka_AI\tools\platform-tools`), телефон TECNO LH7n (Android 14) авторизован владельцем. `adb forward tcp:9222 localabstract:chrome_devtools_remote` → CDP-скрипт на Node 24 читает трафик вкладки `froggyadept.github.io/old_gold/` и IndexedDB, не печатая API-ключ.
+- **Что увидел в реальных ответах:**
+  - HTTP 200, но `finish_reason: "length"`, `message.content: null`, а в `message.reasoning` — длинные английские рассуждения. Пример: `max_tokens: 1200`, запрос с фото, модель `~deepseek/deepseek-flash-latest:tee`. Это и есть «модель не вернула предметов»: рассуждения съели весь лимит.
+  - Второй вид сбоя — HTTP 200 с пустым телом (обрыв потока шлюзом), лечится повтором.
+  - Каталог шлюза (944 модели) отдаёт `supported_parameters` и `reasoning` (`mandatory`, `default_enabled`, `supported_efforts`). У выбранной deepseek: vision есть, reasoning опционален, поддерживается `reasoning` и `reasoning_effort`, `temperature`, `response_format`.
+  - Живой зонд на 4 вариантах (текстовый запрос, max_tokens 300): `reasoning:{enabled:false}` и `reasoning_effort:"none"` дают `reasoning_tokens: 0` и чистый `content:"ok"` (2 completion-токена против 21). Оба принимаются шлюзом.
+- **Исправление:** для «думающих» моделей (по каталогу, иначе по имени) сразу уходит `reasoning:{enabled:false}` + `reasoning_effort:"none"` и увеличенный лимит (4000/предмет, радио 3800, максимум 12 000). Если параметр отвергнут 400 — один повтор без response_format/без reasoning, затем с включённым reasoning и большим лимитом. Пустой ответ — один повтор. `describeEmptyResult` объясняет причину вместо «не вернула предметов». Каталог сохраняется в `settings.modelCatalog`.
+- **Итог проверки владельцем:** в Firefox разбор двух предметов на одном фото прошёл полностью, результат понравился. В Chrome баннер «Обновить» не нажимался (перекрытие сетки `.screen`); исправлено: баннер — separate fixed-слой, SW `skipWaiting` + `clientsClaim`, «Проверить обновление» перезагружает страницу.
+- **Проверка:** `npm run check` — 52 теста (gateway 15: лимиты reasoning, определение модели, JSON из reasoning, тексты причин), tsc/eslint/сборка зелёные.
+- **Наблюдение:** в Chrome на TECNO LH7n кнопка фонарика не появляется, в Firefox камера фонарик отдаёт — разница браузеров. В Firefox Service Worker/установка PWA не проверялись.

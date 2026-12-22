@@ -92,6 +92,9 @@ export function App() {
   const handleCheckUpdate = useCallback(() => {
     if (needRefresh && updateSwRef.current) {
       void updateSwRef.current(true);
+      // Если обновление застряло (баннер не кликался на старых версиях),
+      // перезагрузка всё равно подхватит уже скачанный новый кеш.
+      window.setTimeout(() => window.location.reload(), 1500);
       return;
     }
     if ('serviceWorker' in navigator) {
@@ -108,7 +111,7 @@ export function App() {
   return (
     <div class="app-shell">
       <ToastStack items={toasts} />
-      <div class="screen" style={{ gridTemplateRows: needRefresh ? 'auto 1fr' : '1fr' }}>
+      <div class="screen">
         {needRefresh && (
           <div class="update-banner">
             <span>Доступна новая версия</span>

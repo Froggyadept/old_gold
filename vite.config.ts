@@ -33,7 +33,11 @@ export default defineConfig(({ mode }) => {
           ]
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,svg,png,woff2}']
+          globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
+          // Новый service worker активируется сразу: иначе баннер «Доступна
+          // новая версия» висит и кнопка «Обновить» может не сработать.
+          skipWaiting: true,
+          clientsClaim: true
         }
       })
     ]

@@ -363,6 +363,24 @@ textarea:focus {
   font-size: 0.85rem;
 }
 
+/* Раньше баннер лежал вторым рядом сетки .screen и наезжал на кнопки шапки
+   («Обновить» не нажималось). Теперь он отдельный слой поверх шапки. */
+.update-banner {
+  position: fixed;
+  top: calc(env(safe-area-inset-top) + 10px);
+  left: var(--space-3);
+  right: var(--space-3);
+  z-index: var(--z-toast);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.update-banner .btn {
+  min-height: 44px;
+  flex-shrink: 0;
+}
+
 /* Каталог из сотен моделей не должен тонуть в собственном вложенном скролле:
    высокий список, но ограничен рамками экрана. */
 .models-list {

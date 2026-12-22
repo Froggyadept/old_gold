@@ -384,6 +384,9 @@ export async function chatCompletions(
     if (variant.jsonMode) payload.response_format = { type: 'json_object' };
     if (variant.reasoningOff) payload.reasoning = { enabled: false };
     if (variant.reasoningOn) payload.reasoning = { enabled: true };
+    // Некоторые шлюзы понимают только reasoning_effort — дублируем просьбу
+    // «не думать» и этим полем (лишнее обычно игнорируется).
+    if (variant.reasoningOff) payload.reasoning_effort = 'none';
     return fetchJsonWithTimeout(
       url,
       { method: 'POST', headers, body: JSON.stringify(payload) },
