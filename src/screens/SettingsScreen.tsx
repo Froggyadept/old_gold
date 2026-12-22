@@ -97,7 +97,13 @@ export function SettingsScreen({ settings, onSave, onToast, onCheckUpdate }: Pro
     try {
       const list = await fetchModels(settings);
       setModels(list);
-      onToast(`Загружено моделей: ${list.length}`, 'ok');
+      // Каталог запоминаем: по нему разбор понимает, «думающая» ли модель,
+      // принимает ли temperature и есть ли vision — иначе будут лишние 400 и пустые ответы.
+      const catalog: Record<string, GatewayModelInfo> = {};
+      for (const m of list) catalog[m.id] = m;
+      onSave({ ...settings, modelCatalog: catalog });
+      const vision = list.filter((m) => m.supportsVision).length;
+      onToast(`Загружено моделей: ${list.length}, с поддержкой фото: ${vision}`, 'ok');
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Не удалось загрузить модели', 'err');
     } finally {
@@ -264,7 +270,8 @@ export function SettingsScreen({ settings, onSave, onToast, onCheckUpdate }: Pro
                       <span class="model-row-id">{m.id}</span>
                       <span class="model-row-meta">
                         {[
-                          m.supportsVision ? 'vision' : '',
+                          m.supportsVision ? 'vision' : 'без фото',
+                          m.supportsReasoning ? 'reasoning' : '',
                           m.maxCompletionTokens ? `max ${m.maxCompletionTokens}` : ''
                         ]
                           .filter(Boolean)

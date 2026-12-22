@@ -147,6 +147,8 @@ export interface AppSettings {
   quotaWarnPct: number;
   prompts: PromptsConfig;
   mockMode: boolean;
+  /** Снимок каталога моделей (параметры vision/reasoning) — заполняется в Настройках. */
+  modelCatalog?: Record<string, GatewayModelInfo>;
   ttsVoice: string;
   ttsRate: number;
   autoSpeak: boolean;
@@ -156,6 +158,14 @@ export interface GatewayModelInfo {
   id: string;
   maxCompletionTokens: number | null;
   supportsVision: boolean;
+  /** Есть ли в каталоге параметр temperature (не все «думающие» его принимают). */
+  supportsTemperature: boolean;
+  supportsJsonMode: boolean;
+  supportsReasoning: boolean;
+  /** Модель не умеет отключать рассуждения — лимит токенов должен быть с запасом. */
+  reasoningMandatory: boolean;
+  /** Контекстное окно модели (если шлюз его сообщает). */
+  contextLength?: number | null;
 }
 
 export interface TokenUsage {
@@ -174,6 +184,8 @@ export interface GatewayChatResult {
   model: string;
   finishReason: string | null;
   reasoningExhausted: boolean;
+  /** Сколько символов рассуждений вернула модель (для диагностики). */
+  reasoningLen?: number;
 }
 
 export interface KodikUsagePoint {

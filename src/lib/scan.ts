@@ -1,8 +1,29 @@
-import type { AppSettings, Item, ParsedAnalysis, ProfileId, ScanOutcome } from '../types';
+import type { AppSettings, GatewayChatResult, Item, ParsedAnalysis, ProfileId, ScanOutcome } from '../types';
 import { parseAnalysisResponse } from './analysis';
 import { buildCollage } from './collage';
-import { analyzeImage, blobToDataUrl } from './gateway';
+import { analyzeImage, blobToDataUrl, describeEmptyResult } from './gateway';
 import { db } from './db';
+
+function isEmptyResult(result: GatewayChatResult): boolean {
+  return (
+    result.reasoningExhausted ||
+    result.finishReason === 'length' ||
+    !(result.content ?? '').trim()
+  );
+}
+
+/**
+ * Один вызов разбора; пустой ответ (обрыв потока, весь лимит ушёл в
+ * рассуждения) повторяется один раз — шлюз бывает нестабилен.
+ */
+async function analyzeWithRetry(
+  settings: ScanRequest['settings'],
+  params: Parameters<typeof analyzeImage>[1]
+): Promise<GatewayChatResult> {
+  const first = await analyzeImage(settings, params);
+  if (!isEmptyResult(first)) return first;
+  return analyzeImage(settings, params);
+}
 
 export interface ScanCrop {
   bitmap: ImageBitmap;
@@ -130,7 +151,7 @@ export async function runScan(request: ScanRequest): Promise<ScanOutcome> {
         if (!crop) continue;
         const blob = await bitmapToJpeg(crop.bitmap, crop.width, crop.height);
         const dataUrl = await blobToDataUrl(blob);
-        const result = await analyzeImage(settings, {
+        const result = await analyzeWithRetry(settings, {
           profile,
           image: { dataUrl, mimeType: 'image/jpeg' },
           count: 1,
@@ -141,7 +162,11 @@ export async function runScan(request: ScanRequest): Promise<ScanOutcome> {
         lastRaw = parsed.raw;
         if (!parsed.ok) {
           partial = true;
-          issues = issues.concat(parsed.issues);
+          issues = issues.concat(
+            parsed.items.length === 0
+              ? [describeEmptyResult(result)]
+              : parsed.issues
+          );
         }
         const saved = await persistItems({
           batchId,
@@ -180,7 +205,7 @@ export async function runScan(request: ScanRequest): Promise<ScanOutcome> {
     }));
     const collage = await buildCollage(inputs);
     const dataUrl = await blobToDataUrl(collage.blob);
-    const result = await analyzeImage(settings, {
+    const result = await analyzeWithRetry(settings, {
       profile,
       image: { dataUrl, mimeType: 'image/jpeg' },
       count: crops.length,
@@ -188,6 +213,8 @@ export async function runScan(request: ScanRequest): Promise<ScanOutcome> {
       model: settings.models[profile] || settings.models.universal
     });
     const parsed = parseAnalysisResponse(result.content ?? '', crops.length);
+    const issues =
+      parsed.items.length === 0 ? [describeEmptyResult(result)] : parsed.issues;
     const items = await persistItems({
       batchId,
       parsed,
@@ -207,7 +234,7 @@ export async function runScan(request: ScanRequest): Promise<ScanOutcome> {
       batchId,
       items,
       partial: !parsed.ok,
-      issues: parsed.issues,
+      issues: issues,
       raw: parsed.raw,
       latencyMs: result.latencyMs,
       model: result.model,

@@ -216,6 +216,15 @@ async function logCall(entry: {
   }
 }
 
+const EMPTY_MODEL_INFO: Omit<GatewayModelInfo, 'id'> = {
+  maxCompletionTokens: null,
+  supportsVision: false,
+  supportsTemperature: true,
+  supportsJsonMode: true,
+  supportsReasoning: false,
+  reasoningMandatory: false
+};
+
 export async function fetchModels(settings: AppSettings): Promise<GatewayModelInfo[]> {
   const base = normalizeBaseUrl(settings.baseUrl);
   const key = settings.apiKey.trim();
@@ -240,7 +249,10 @@ export async function fetchModels(settings: AppSettings): Promise<GatewayModelIn
   return list
     .map((entry): GatewayModelInfo | null => {
       if (typeof entry === 'string') {
-        return { id: entry, maxCompletionTokens: null, supportsVision: false };
+        return {
+          ...EMPTY_MODEL_INFO,
+          id: entry
+        };
       }
       if (!entry || typeof entry !== 'object') return null;
       const rec = entry as Record<string, unknown>;
@@ -258,7 +270,30 @@ export async function fetchModels(settings: AppSettings): Promise<GatewayModelIn
         rec.vision === true ||
         rec.supports_vision === true;
 
-      return { id, maxCompletionTokens, supportsVision };
+      const params = Array.isArray(rec.supported_parameters)
+        ? rec.supported_parameters.filter((p): p is string => typeof p === 'string')
+        : [];
+      const reasoning = (rec.reasoning ?? null) as {
+        mandatory?: unknown;
+        default_enabled?: unknown;
+      } | null;
+      const supportsReasoning =
+        Boolean(reasoning) ||
+        params.includes('reasoning') ||
+        params.includes('reasoning_effort') ||
+        params.includes('include_reasoning');
+      // Часть «думающих» моделей не умеет выключать рассуждения — им нужен запас токенов.
+      const reasoningMandatory = reasoning?.mandatory === true;
+
+      return {
+        id,
+        maxCompletionTokens,
+        supportsVision,
+        supportsTemperature: params.length === 0 || params.includes('temperature'),
+        supportsJsonMode: params.length === 0 || params.includes('response_format'),
+        supportsReasoning,
+        reasoningMandatory
+      };
     })
     .filter((m): m is GatewayModelInfo => m !== null)
     .sort((a, b) => a.id.localeCompare(b.id));
@@ -275,6 +310,12 @@ export interface ChatRequestOptions {
   maxCompletionLimit?: number | null;
   /** Сколько предметов ждём в ответе — нужно Mock'у и разбору (ТЗ §9.1). */
   expectedItems?: number;
+  /** Модель без temperature (некоторые «думающие» не принимают параметр). */
+  skipTemperature?: boolean;
+  /** Просим «думающую» модель отвечать без рассуждений (так она не съест лимит). */
+  reasoningOff?: boolean;
+  /** Лимит на случай, если отключить рассуждения не удалось. */
+  fallbackMaxTokens?: number;
 }
 
 export async function chatCompletions(
@@ -313,29 +354,36 @@ export async function chatCompletions(
   if (!key) throw new GatewayError('Вставь API-ключ');
   if (!options.model.trim()) throw new GatewayError('Выбери модель в Настройках');
 
-  // Reasoning не ограничиваем искусственно — подрезаем только под жёсткий лимит каталога
-  const maxTokens =
-    options.maxCompletionLimit && options.maxCompletionLimit > 0
-      ? Math.min(options.maxTokens, options.maxCompletionLimit)
-      : options.maxTokens;
-
-  const basePayload: Record<string, unknown> = {
-    model: options.model.trim(),
-    messages: options.messages,
-    max_tokens: maxTokens,
-    temperature: options.temperature
-  };
-
   const url = `${base}/chat/completions`;
   const headers = {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${key}`
   };
 
-  const runOnce = async (withJsonMode: boolean) => {
-    const payload = withJsonMode
-      ? { ...basePayload, response_format: { type: 'json_object' } }
-      : basePayload;
+  /**
+   * Один вызов шлюза с перебором вариантов тела запроса. Модели различаются
+   * поддержкой response_format/temperature/reasoning; на каждый шаг — одна
+   * попытка, чтобы не платить за лишние вызовы.
+   */
+  const post = async (variant: {
+    jsonMode: boolean;
+    reasoningOff: boolean;
+    reasoningOn: boolean;
+    maxTokens?: number;
+  }): Promise<Awaited<ReturnType<typeof fetchJsonWithTimeout>>> => {
+    const cap =
+      options.maxCompletionLimit && options.maxCompletionLimit > 0
+        ? Math.min(variant.maxTokens ?? options.maxTokens, options.maxCompletionLimit)
+        : (variant.maxTokens ?? options.maxTokens);
+    const payload: Record<string, unknown> = {
+      model: options.model.trim(),
+      messages: options.messages,
+      max_tokens: cap
+    };
+    if (!options.skipTemperature) payload.temperature = options.temperature;
+    if (variant.jsonMode) payload.response_format = { type: 'json_object' };
+    if (variant.reasoningOff) payload.reasoning = { enabled: false };
+    if (variant.reasoningOn) payload.reasoning = { enabled: true };
     return fetchJsonWithTimeout(
       url,
       { method: 'POST', headers, body: JSON.stringify(payload) },
@@ -345,22 +393,71 @@ export async function chatCompletions(
   };
 
   try {
-    let resp;
-    try {
-      resp = await runOnce(!!options.jsonMode);
-    } catch (err) {
-      if (options.jsonMode && err instanceof GatewayError && err.status === 400) {
-        resp = await runOnce(false);
-      } else {
-        throw err;
+    // Порядок попыток: полный запрос → без response_format; у «думающей» модели
+    // сначала просим не рассуждать, а если параметр отвергнут — включаем
+    // рассуждения и даём большой лимит.
+    const attempts: Array<{
+      jsonMode: boolean;
+      reasoningOff: boolean;
+      reasoningOn: boolean;
+      maxTokens?: number;
+    }> = [];
+    if (options.reasoningOff) {
+      if (options.jsonMode) attempts.push({ jsonMode: true, reasoningOff: true, reasoningOn: false });
+      attempts.push({ jsonMode: false, reasoningOff: true, reasoningOn: false });
+      if (options.jsonMode) {
+        attempts.push({
+          jsonMode: true,
+          reasoningOff: false,
+          reasoningOn: true,
+          maxTokens: options.fallbackMaxTokens
+        });
+      }
+      attempts.push({
+        jsonMode: false,
+        reasoningOff: false,
+        reasoningOn: true,
+        maxTokens: options.fallbackMaxTokens
+      });
+    } else {
+      if (options.jsonMode) attempts.push({ jsonMode: true, reasoningOff: false, reasoningOn: false });
+      attempts.push({ jsonMode: false, reasoningOff: false, reasoningOn: false });
+    }
+
+    let resp: Awaited<ReturnType<typeof fetchJsonWithTimeout>> | null = null;
+    let lastError: unknown = null;
+    for (const attempt of attempts) {
+      try {
+        resp = await post(attempt);
+        break;
+      } catch (err) {
+        lastError = err;
+        // Повтор имеет смысл только если отвергнут сам параметр (400), а не ключ/лимиты.
+        if (!(err instanceof GatewayError) || err.status !== 400) throw err;
       }
     }
+    if (!resp) throw lastError instanceof Error ? lastError : new GatewayError('Шлюз не ответил');
 
     const body = (resp.data ?? {}) as Record<string, unknown>;
     const choices = Array.isArray(body.choices) ? (body.choices as Record<string, unknown>[]) : [];
     const first = choices[0];
     const message = (first?.message ?? {}) as Record<string, unknown>;
-    const content = typeof message.content === 'string' ? message.content : null;
+    const rawContent = typeof message.content === 'string' ? message.content : null;
+    const reasoningText = [
+      typeof message.reasoning === 'string' ? message.reasoning : '',
+      typeof message.reasoning_content === 'string' ? message.reasoning_content : '',
+      typeof (message.reasoning as { content?: unknown })?.content === 'string'
+        ? String((message.reasoning as { content: string }).content)
+        : ''
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    // Некоторые модели отдают рассуждение в content вместе с ответом или вместо него.
+    const trimmed = rawContent?.trim() ?? '';
+    const looksLikeJson = trimmed.startsWith('{') || trimmed.startsWith('[');
+    const content =
+      trimmed && (!reasoningText || looksLikeJson) ? rawContent : loadedReasoningJson(reasoningText);
     const finishReason = typeof first?.finish_reason === 'string' ? first.finish_reason : null;
     const usage = (body.usage ?? null) as TokenUsage | null;
     const model = typeof body.model === 'string' ? body.model : options.model;
@@ -368,7 +465,10 @@ export async function chatCompletions(
     const reasoningTokens = usage?.completion_tokens_details?.reasoning_tokens ?? 0;
     const completionTokens = usage?.completion_tokens ?? 0;
     const reasoningExhausted =
-      content === null && completionTokens > 0 && reasoningTokens >= completionTokens;
+      !content &&
+      (finishReason === 'length' ||
+        (completionTokens > 0 && reasoningTokens >= completionTokens) ||
+        reasoningText.length > 0);
 
     await logCall({
       kind: options.kind,
@@ -377,11 +477,19 @@ export async function chatCompletions(
       usage,
       latencyMs: resp.latencyMs,
       ok: !reasoningExhausted,
-      error: reasoningExhausted ? 'Весь лимит max_tokens ушёл в reasoning' : null,
+      error: reasoningExhausted ? 'Модель израсходовала max_tokens на рассуждения' : null,
       cached: false
     });
 
-    return { content, usage, latencyMs: resp.latencyMs, model, finishReason, reasoningExhausted };
+    return {
+      content,
+      usage,
+      latencyMs: resp.latencyMs,
+      model,
+      finishReason,
+      reasoningExhausted,
+      reasoningLen: reasoningText.length
+    };
   } catch (err) {
     const msg = err instanceof Error ? redactSecret(err.message, key) : 'Неизвестная ошибка';
     const status = err instanceof GatewayError ? err.status : 0;
@@ -405,17 +513,66 @@ export async function chatCompletions(
   }
 }
 
+/** Ищет JSON-объект внутри текста рассуждений (на случай, если модель сложила туда ответ). */
+export function loadedReasoningJson(text: string): string | null {
+  if (!text) return null;
+  const start = text.lastIndexOf('{"items"');
+  if (start < 0) return null;
+  const end = text.lastIndexOf('}');
+  if (end <= start) return null;
+  return text.slice(start, end + 1);
+}
+
 export interface AnalyzeImage {
   /** data URL вида data:image/jpeg;base64,... (способ подтверждён спайкой M0). */
   dataUrl: string;
   mimeType: string;
 }
 
-/** Лимиты max_tokens по профилям (ТЗ §9.3): на весь ответ, с учётом числа предметов. */
-export function analyzeMaxTokens(profile: ProfileId, count: number): number {
+/**
+ * Почему в ответе нет пригодного результата. Пустой content с finish_reason
+ * length — это не «модель не знает», а исчерпанный лимит на рассуждения.
+ */
+export function describeEmptyResult(result: GatewayChatResult): string {
+  if (result.reasoningExhausted) {
+    return 'Модель потратила весь лимит токенов на рассуждения и не успела ответить — увеличь лимит в настройках или выбери модель без reasoning';
+  }
+  if (result.finishReason === 'length') {
+    return 'Ответ модели оборван по лимиту токенов — увеличь лимит в настройках';
+  }
+  if (result.finishReason === 'content_filter') {
+    return 'Шлюз отфильтровал ответ модели';
+  }
+  const content = (result.content ?? '').trim();
+  if (!content) return 'Шлюз вернул пустой ответ — повтори разбор';
+  if (!content.includes('{')) {
+    return `Модель ответила текстом без JSON: ${content.slice(0, 120)}`;
+  }
+  return 'Не удалось разобрать ответ модели';
+}
+
+/**
+ * Лимит токенов на ответ по ТЗ §9.3. «Думающие» модели тратят львиную долю
+ * лимита на рассуждения, поэтому им нужен запас: иначе content приходит null
+ * с finish_reason=length («модель не вернула предметов»).
+ */
+export function analyzeMaxTokens(
+  profile: ProfileId,
+  count: number,
+  opts?: { reasoning?: boolean; ceiling?: number | null }
+): number {
   const n = Math.max(1, count);
-  if (profile === 'radio') return Math.min(3500, 900 * n);
-  return Math.max(1200, Math.min(3000, 700 * n));
+  const reasoning = opts?.reasoning === true;
+  let base: number;
+  if (profile === 'radio') {
+    base = reasoning ? Math.min(12_000, 3800 * n) : Math.min(3500, 900 * n);
+  } else if (reasoning) {
+    base = Math.min(12_000, 4000 * n);
+  } else {
+    base = Math.max(1200, Math.min(3000, 700 * n));
+  }
+  const ceiling = opts?.ceiling && opts.ceiling > 0 ? opts.ceiling : 0;
+  return ceiling > 0 ? Math.min(base, ceiling) : base;
 }
 
 /** Blob → data URL без обращений к сети. */
@@ -447,6 +604,12 @@ export async function analyzeImage(
   const systemPrompt = settings.prompts[params.profile] || DEFAULT_PROMPTS[params.profile];
   const userText = buildAnalyzeUserText(params.count, params.question);
 
+  // «Думающим» моделям нужен запас токенов: рассуждения съедают лимит, и тогда
+  // content приходит null с finish_reason=length. Каталог подсказывает параметры,
+  // его может не быть — тогда считаем по названию модели.
+  const reasoningModel = isReasoningModel(model, settings.modelCatalog);
+  const catalog = settings.modelCatalog?.[model];
+
   return chatCompletions(settings, {
     kind: 'analyze',
     profile: params.profile,
@@ -461,11 +624,34 @@ export async function analyzeImage(
         ]
       }
     ],
-    maxTokens: analyzeMaxTokens(params.profile, params.count),
+    maxTokens: analyzeMaxTokens(params.profile, params.count, {
+      reasoning: reasoningModel,
+      ceiling: catalog?.maxCompletionTokens ?? null
+    }),
     temperature: 0.2,
     jsonMode: true,
-    expectedItems: params.count
+    expectedItems: params.count,
+    skipTemperature: catalog?.supportsTemperature === false,
+    // «Думающей» модели просим не рассуждать: иначе весь лимит уйдёт в reasoning.
+    reasoningOff: reasoningModel,
+    fallbackMaxTokens: analyzeMaxTokens(params.profile, params.count, {
+      reasoning: true,
+      ceiling: catalog?.maxCompletionTokens ?? null
+    })
   });
+}
+
+/** Признак «думающей» модели: по каталогу, если он есть, иначе по имени. */
+export function isReasoningModel(
+  model: string,
+  catalog?: Record<string, GatewayModelInfo | undefined> | null
+): boolean {
+  const info = catalog?.[model];
+  if (info) return info.supportsReasoning;
+  // Без каталога — грубая эвристика: явные reasoning-модели и семейства,
+  // которые в этом шлюзе по умолчанию думают (deepseek flash, gemini flash).
+  return /(^|\/)(o[1-4]|gpt-5|deepseek|gemini|qwen3|kimi|glm|reasoner|r1)/i.test(model) ||
+    /thinking/i.test(model);
 }
 
 export async function testConnection(

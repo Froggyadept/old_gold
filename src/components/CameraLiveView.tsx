@@ -101,8 +101,7 @@ export function CameraLiveView({
           >
             Радио
           </button>
-          <span class="profile-mode">{analysisMode === 'collage' ? 'коллаж' : 'по одному'}</span>
-        </div>
+          <span class="profile-mode">{analysisMode === 'collage' ? 'коллаж' : 'по одному'}</span>        </div>
 
         <div class="camera-controls">
           <button type="button" class="btn" disabled={!canRepeat} onClick={onRepeat}>
