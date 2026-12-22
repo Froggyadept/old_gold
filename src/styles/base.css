@@ -330,6 +330,12 @@ textarea:focus {
   z-index: var(--z-toast);
 }
 
+/* По умолчанию тост пропускает касания сквозь себя: он не должен
+   перехватывать нажатия на кнопки под ним (иначе на камере «залипает»). */
+.toast {
+  pointer-events: none;
+}
+
 .toast {
   background: #232936;
   border: 1px solid var(--border);

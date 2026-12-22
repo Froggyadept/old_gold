@@ -8,6 +8,12 @@ import type {
   Photo,
   SettingRecord
 } from '../types';
+
+/** Служебные пары «ключ-значение»: последний набор рамок и т.п. */
+export interface MetaRecord {
+  key: string;
+  value: unknown;
+}
 import { DEFAULT_PROMPTS } from './prompts';
 
 export const DEFAULT_BASE_URL = 'https://api.kodikrouter.ru/v1';
@@ -40,12 +46,25 @@ export class SkopDatabase extends Dexie {
   outbox!: Table<OutboxEntry, string>;
   calls!: Table<CallLog, string>;
   settings!: Table<SettingRecord, string>;
+  meta!: Table<MetaRecord, string>;
 
   constructor() {
     super('skop_db');
     this.version(1).stores({
       items: 'id, createdAt, updatedAt, status, branch, batchId',
       photos: 'id, createdAt',
+      cache: 'key, createdAt',
+      outbox: 'id, status, nextTryAt, createdAt',
+      calls: 'id, ts, kind, profile, ok, cached',
+      settings: 'key'
+    });
+    this.version(2).stores({
+      meta: 'key'
+    });
+    this.version(3).stores({
+      items: 'id, createdAt, updatedAt, status, branch, batchId',
+      photos: 'id, createdAt, frameId',
+      meta: 'key',
       cache: 'key, createdAt',
       outbox: 'id, status, nextTryAt, createdAt',
       calls: 'id, ts, kind, profile, ok, cached',

@@ -82,6 +82,8 @@ export interface Photo {
   height: number;
   sizeBytes: number;
   createdAt: number;
+  /** Рамка, из которой вырезан кроп (у обычных фото отсутствует). */
+  frameId?: string;
 }
 
 export interface CacheEntry {
@@ -206,6 +208,50 @@ export interface KodikUsageItem {
   cost_rub_exact: string;
   request_id: string;
   error_code: string | null;
+}
+
+/** Прямоугольник в нормализованных координатах 0..1 относительно снимка. */
+export interface FrameRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface CameraFrame extends FrameRect {
+  id: string;
+}
+
+export type FrameHandle = 'nw' | 'ne' | 'sw' | 'se';
+
+export interface Point {
+  x: number;
+  y: number;
+}
+
+export interface FrozenShot {
+  blob: Blob;
+  url: string;
+  width: number;
+  height: number;
+}
+
+export interface CropResult {
+  id: string;
+  frameId: string;
+  blob: Blob;
+  url: string;
+  width: number;
+  height: number;
+  sizeBytes: number;
+}
+
+export interface LastBatch {
+  shot: Blob;
+  width: number;
+  height: number;
+  frames: CameraFrame[];
+  createdAt: number;
 }
 
 export type RouteName = 'camera' | 'journal' | 'gateway' | 'settings' | 'item';

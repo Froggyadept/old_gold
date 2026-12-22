@@ -101,7 +101,7 @@ export function App() {
         {!ready ? (
           <div class="empty-state">Загрузка настроек…</div>
         ) : route.name === 'camera' ? (
-          <CameraScreen />
+          <CameraScreen settings={settings} onToast={pushToast} />
         ) : route.name === 'journal' ? (
           <JournalScreen />
         ) : route.name === 'gateway' ? (

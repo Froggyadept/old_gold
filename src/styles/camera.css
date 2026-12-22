@@ -1,0 +1,277 @@
+/* Экран камеры. Занимает всю доступную высоту, страница не скроллится (ТЗ §7.1). */
+
+.camera-screen-inner {
+  overflow: hidden;
+}
+
+.camera-live,
+.camera-frames-layout {
+  display: grid;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+.camera-live {
+  grid-template-rows: minmax(0, 1fr) auto auto auto;
+}
+
+.camera-frames-layout {
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+
+.camera-stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: #000;
+}
+
+/* Видоискатель растягивается на всю сцену: видеть кадр важнее точной
+   пропорции. Замороженный кадр в режиме Б показывается верно по aspect-ratio. */
+.camera-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: #000;
+}
+
+.camera-wait,
+.camera-error {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  text-align: center;
+  color: var(--muted);
+  background: rgba(0, 0, 0, 0.72);
+}
+
+.camera-error strong {
+  color: var(--text);
+}
+
+.camera-tools {
+  display: flex;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.btn.icon {
+  padding: 0.35rem 0.6rem;
+  font-size: 0.8rem;
+  min-width: auto;
+}
+
+.camera-profile {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  min-width: 0;
+}
+
+.profile-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0.2rem 0.7rem;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.profile-chip.active {
+  background: rgba(79, 140, 255, 0.18);
+  color: var(--accent);
+}
+
+/* Кнопки растягиваются на всю ширину: место по центру зарезервировано
+   под ПТТ, который появится на этапе M4. */
+.camera-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface);
+}
+
+.camera-controls > .btn {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.camera-controls .capture {
+  flex: 1.4 1 0;
+  min-height: 64px;
+  font-size: 1rem;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.camera-status {
+  margin: 0;
+  padding: 0 var(--space-3) var(--space-2);
+  font-size: 0.75rem;
+  color: var(--muted);
+  text-align: center;
+  min-height: 1.2em;
+}
+
+/* Режим Б: панель под изображением, чтобы не закрывать рамки. */
+.camera-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3) calc(var(--space-2) + env(safe-area-inset-bottom));
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  min-width: 0;
+}
+
+.camera-panel-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-2);
+}
+
+.camera-panel .hint {
+  font-size: 0.78rem;
+}
+
+/* Сцена кадра: картинка целиком, рамки поверх — единственное исключение
+   из правила «без position:absolute» (ТЗ §5). */
+.camera-stage.frames {
+  padding: var(--space-2);
+}
+
+.frame-canvas {
+  position: relative;
+  max-width: 100%;
+  max-height: 100%;
+  margin: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  background: #000;
+  overflow: hidden;
+}
+
+.frame-canvas > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+.crop-frame {
+  position: absolute;
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6) inset;
+  pointer-events: none;
+}
+
+.crop-frame.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6) inset, 0 0 0 2px rgba(79, 140, 255, 0.35);
+}
+
+.crop-frame.draft {
+  border-style: dashed;
+  border-color: var(--accent);
+}
+
+.crop-frame-badge {
+  position: absolute;
+  top: -2px;
+  left: -2px;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 0.3rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0 0 8px 0;
+  background: #000;
+  color: #fff;
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.crop-handle {
+  position: absolute;
+  border-radius: 50%;
+  background: rgba(79, 140, 255, 0.9);
+  border: 2px solid #fff;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.crop-handle.nw { left: 0; top: 0; }
+.crop-handle.ne { left: 100%; top: 0; }
+.crop-handle.sw { left: 0; top: 100%; }
+.crop-handle.se { left: 100%; top: 100%; }
+
+/* Полоса миниатюр кропов — единственная зона с горизонтальной прокруткой (ТЗ §5). */
+.crop-strip {
+  display: flex;
+  gap: var(--space-2);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  padding-bottom: var(--space-1);
+  -webkit-overflow-scrolling: touch;
+}
+
+.crop-thumb {
+  flex: 0 0 auto;
+  margin: 0;
+  width: 96px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.crop-thumb img {
+  width: 96px;
+  height: 96px;
+  object-fit: contain;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.crop-thumb figcaption {
+  font-size: 0.62rem;
+  color: var(--muted);
+  text-align: center;
+  line-height: 1.15;
+}
+
+/* В режиме рамок нижняя навигация убирается (ТЗ §7.1). */
+body.camera-frames .bottom-nav {
+  display: none;
+}
+
+/* Тост — только текстовое уведомление, поэтому тапы сквозь него должны
+   доходить до кнопок под ним. Блокировка указателя переехала на сами тосты. */
+body.camera-frames .toast-stack {
+  top: calc(60px + env(safe-area-inset-top));
+  pointer-events: none;
+}
