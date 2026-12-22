@@ -21,11 +21,32 @@ export function App() {
 
   const pushToast = useCallback((text: string, kind: 'info' | 'ok' | 'err' = 'info') => {
     const id = crypto.randomUUID();
-    setToasts((prev) => [...prev.slice(-2), { id, text, kind }]);
+    // Новый тост сразу вытесняет старые: важно для ошибок, иначе сверху
+    // висит устаревшая подсказка и свежая ошибка не читается.
+    setToasts([{ id, text, kind }]);
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 3600);
   }, []);
+
+  // Тост позиционируется под шапкой текущего экрана: её высота меняется
+  // от safe-area и системного масштаба шрифта.
+  useEffect(() => {
+    const root = document.documentElement;
+    const sync = () => {
+      const header = document.querySelector('.screen-header');
+      const height = header ? Math.round(header.getBoundingClientRect().height) : 56;
+      root.style.setProperty('--toast-top', `${height + 8}px`);
+    };
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(document.body, { childList: true, subtree: true });
+    window.addEventListener('resize', sync);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', sync);
+    };
+  }, [route]);
 
   useEffect(() => {
     const onHash = () => setRoute(parseHash(window.location.hash));
@@ -114,7 +135,7 @@ export function App() {
             onCheckUpdate={handleCheckUpdate}
           />
         ) : (
-          <ItemScreen itemId={route.itemId} />
+          <ItemScreen itemId={route.itemId} settings={settings} onToast={pushToast} />
         )}
       </div>
       <BottomNav active={route.name} />

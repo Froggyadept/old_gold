@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
-import type { AppSettings, CameraFrame, CropResult, FrozenShot } from '../types';
+import type { AppSettings, CameraFrame, FrozenShot, ProfileId, ReadyCrop } from '../types';
 import { CameraLiveView } from '../components/CameraLiveView';
 import { CameraFramesView } from '../components/CameraFramesView';
-import { cropImage, frameNumber, loadBitmap, toFrameRect, type EncodedCrop } from '../lib/crop';
+import { cropImage, frameNumber, loadBitmap, toFrameRect } from '../lib/crop';
 import {
   acquireWakeLock,
   captureFrame,
@@ -14,6 +14,9 @@ import {
   type WakeLockHandle
 } from '../lib/camera';
 import { db } from '../lib/db';
+import { runScan, summarizeOutcome } from '../lib/scan';
+import { navigate } from '../router';
+import type { AnalysisMode } from '../types';
 
 interface Props {
   settings: AppSettings;
@@ -22,11 +25,14 @@ interface Props {
 
 type Mode = 'live' | 'frames';
 
+const LAST_PROFILE_KEY = 'lastProfile';
+
 export function CameraScreen({ settings, onToast }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const wakeRef = useRef<WakeLockHandle | null>(null);
   const shotRef = useRef<FrozenShot | null>(null);
+  const bitmapsRef = useRef<ImageBitmap[]>([]);
 
   const [mode, setMode] = useState<Mode>('live');
   const [facing, setFacing] = useState<Facing>('environment');
@@ -36,9 +42,10 @@ export function CameraScreen({ settings, onToast }: Props) {
   const [shot, setShot] = useState<FrozenShot | null>(null);
   const [frames, setFrames] = useState<CameraFrame[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [crops, setCrops] = useState<CropResult[]>([]);
   const [working, setWorking] = useState(false);
   const [hasLastBatch, setHasLastBatch] = useState(false);
+  const [profile, setProfile] = useState<ProfileId>('universal');
+  const [analysisMode, setAnalysisMode] = useState<AnalysisMode>(settings.analysisMode);
 
   const maxFrames = Math.max(1, Math.min(6, settings.maxFrames || 4));
 
@@ -66,7 +73,6 @@ export function CameraScreen({ settings, onToast }: Props) {
     void startCamera(facing);
   }, [facing, startCamera]);
 
-  // Освобождение ресурсов при уходе с экрана и возврат к live при смене камеры.
   useEffect(() => {
     const stream = streamRef.current;
     return () => {
@@ -82,8 +88,14 @@ export function CameraScreen({ settings, onToast }: Props) {
         if (alive) wakeRef.current = handle;
         else void handle?.release();
       });
-      const saved = await db.meta.get('lastBatch');
-      if (alive) setHasLastBatch(Boolean(saved?.value));
+      const [saved, savedProfile] = await Promise.all([
+        db.meta.get('lastBatch'),
+        db.meta.get(LAST_PROFILE_KEY)
+      ]);
+      if (!alive) return;
+      setHasLastBatch(Boolean(saved?.value));
+      const stored = savedProfile?.value;
+      if (stored === 'universal' || stored === 'radio') setProfile(stored);
     })();
     document.body.classList.add('camera-screen');
     return () => {
@@ -92,6 +104,8 @@ export function CameraScreen({ settings, onToast }: Props) {
       streamRef.current = null;
       void wakeRef.current?.release();
       wakeRef.current = null;
+      bitmapsRef.current.forEach((bitmap) => bitmap.close());
+      bitmapsRef.current = [];
       document.body.classList.remove('camera-screen', 'camera-frames');
     };
   }, []);
@@ -140,6 +154,11 @@ export function CameraScreen({ settings, onToast }: Props) {
     setTorch((prev) => ({ ...prev, on: next }));
   };
 
+  const handleProfile = (next: ProfileId) => {
+    setProfile(next);
+    void db.meta.put({ key: LAST_PROFILE_KEY, value: next });
+  };
+
   const handleCapture = async () => {
     const video = videoRef.current;
     if (!video || !ready) return;
@@ -150,7 +169,6 @@ export function CameraScreen({ settings, onToast }: Props) {
       setShot(frozen);
       setFrames([]);
       setSelectedId(null);
-      setCrops([]);
       setMode('frames');
       releaseCamera();
     } catch (err) {
@@ -163,7 +181,6 @@ export function CameraScreen({ settings, onToast }: Props) {
     setShot(null);
     setFrames([]);
     setSelectedId(null);
-    setCrops([]);
     setMode('live');
     void startCamera(facing);
   };
@@ -175,56 +192,6 @@ export function CameraScreen({ settings, onToast }: Props) {
     }
     setFrames((prev) => prev.filter((frame) => frame.id !== selectedId));
     setSelectedId(null);
-  };
-
-  const handleMakeCrops = async () => {
-    const frozen = shotRef.current;
-    if (!frozen || frames.length === 0) return;
-    setWorking(true);
-    try {
-      const bitmap = await loadBitmap(frozen.blob);
-      const created: CropResult[] = [];
-      for (const frame of frames) {
-        const encoded: EncodedCrop = await cropImage(bitmap, toFrameRect(frame));
-        const id = crypto.randomUUID();
-        await db.photos.put({
-          id,
-          blob: encoded.blob,
-          width: encoded.width,
-          height: encoded.height,
-          sizeBytes: encoded.sizeBytes,
-          createdAt: Date.now(),
-          frameId: frame.id
-        });
-        created.push({
-          id,
-          frameId: frame.id,
-          blob: encoded.blob,
-          url: URL.createObjectURL(encoded.blob),
-          width: encoded.width,
-          height: encoded.height,
-          sizeBytes: encoded.sizeBytes
-        });
-      }
-      if ('close' in bitmap) bitmap.close();
-      setCrops(created);
-      await db.meta.put({
-        key: 'lastBatch',
-        value: {
-          shot: frozen.blob,
-          width: frozen.width,
-          height: frozen.height,
-          frames,
-          createdAt: Date.now()
-        }
-      });
-      setHasLastBatch(true);
-      onToast(`Готово: кропов ${created.length}`, 'ok');
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Не удалось вырезать кропы', 'err');
-    } finally {
-      setWorking(false);
-    }
   };
 
   const handleRepeat = async () => {
@@ -243,14 +210,81 @@ export function CameraScreen({ settings, onToast }: Props) {
     setShot(frozen);
     setFrames(value.frames.map((frame) => ({ ...frame, id: crypto.randomUUID() })));
     setSelectedId(null);
-    setCrops([]);
     setMode('frames');
     releaseCamera();
   };
 
-  useEffect(() => {
-    return () => crops.forEach((crop) => URL.revokeObjectURL(crop.url));
-  }, [crops]);
+  /** Нарезка кропов: фото в базу + пиксели для коллажа. */
+  const buildCrops = async (): Promise<ReadyCrop[]> => {
+    const frozen = shotRef.current;
+    if (!frozen) return [];
+    const bitmap = await loadBitmap(frozen.blob);
+    const ready: ReadyCrop[] = [];
+    for (const frame of frames) {
+      const encoded = await cropImage(bitmap, toFrameRect(frame));
+      const id = crypto.randomUUID();
+      await db.photos.put({
+        id,
+        blob: encoded.blob,
+        width: encoded.width,
+        height: encoded.height,
+        sizeBytes: encoded.sizeBytes,
+        createdAt: Date.now(),
+        frameId: frame.id
+      });
+      const cropBitmap = await loadBitmap(encoded.blob);
+      bitmapsRef.current.push(cropBitmap);
+      ready.push({
+        photoId: id,
+        bitmap: cropBitmap,
+        width: encoded.width,
+        height: encoded.height
+      });
+    }
+    bitmap.close();
+    return ready;
+  };
+
+  const handleScan = async () => {
+    const frozen = shotRef.current;
+    if (!frozen || frames.length === 0 || working) return;
+    setWorking(true);
+    try {
+      const crops = await buildCrops();
+      await db.meta.put({
+        key: 'lastBatch',
+        value: {
+          shot: frozen.blob,
+          width: frozen.width,
+          height: frozen.height,
+          frames,
+          createdAt: Date.now()
+        }
+      });
+      setHasLastBatch(true);
+
+      const outcome = await runScan({
+        settings,
+        profile,
+        crops,
+        mode: analysisMode
+      });
+      crops.forEach((crop) => crop.bitmap.close());
+      bitmapsRef.current = [];
+
+      if (outcome.error) {
+        onToast(outcome.error, 'err');
+        return;
+      }
+      onToast(summarizeOutcome(outcome), outcome.partial ? 'info' : 'ok');
+      const first = outcome.items[0];
+      if (first) navigate(`item/${first.id}`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Не удалось разобрать', 'err');
+    } finally {
+      setWorking(false);
+    }
+  };
 
   return (
     <section class="screen camera-screen-inner">
@@ -260,7 +294,8 @@ export function CameraScreen({ settings, onToast }: Props) {
           ready={ready}
           error={error}
           torch={torch}
-          settings={settings}
+          profile={profile}
+          analysisMode={analysisMode}
           canRepeat={hasLastBatch}
           onToggleTorch={() => void handleTorch()}
           onChangeFacing={() => setFacing((prev) => (prev === 'environment' ? 'user' : 'environment'))}
@@ -268,6 +303,7 @@ export function CameraScreen({ settings, onToast }: Props) {
           onRepeat={() => void handleRepeat()}
           onCapture={() => void handleCapture()}
           onVideoReady={() => setReady(true)}
+          onProfile={handleProfile}
         />
       ) : (
         <CameraFramesView
@@ -275,8 +311,8 @@ export function CameraScreen({ settings, onToast }: Props) {
           frames={frames}
           selectedId={selectedId}
           maxFrames={maxFrames}
-          crops={crops}
           working={working}
+          analysisMode={analysisMode}
           selectedLabel={selectedId ? `Выбрана рамка №${frameNumber(frames, selectedId)}` : ''}
           onFramesChange={setFrames}
           onSelect={setSelectedId}
@@ -285,9 +321,9 @@ export function CameraScreen({ settings, onToast }: Props) {
             setFrames([]);
             setSelectedId(null);
           }}
-          onMakeCrops={() => void handleMakeCrops()}
+          onAnalysisMode={setAnalysisMode}
+          onScan={() => void handleScan()}
           onLive={goLive}
-          onBackToFrames={() => setCrops([])}
           onLimitReached={() => onToast(`Больше ${maxFrames} рамок нельзя`, 'info')}
           onTooSmall={() => onToast('Рамка слишком маленькая — растяни сильнее', 'info')}
         />

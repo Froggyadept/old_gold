@@ -1,12 +1,13 @@
 import type { RefObject } from 'preact';
-import type { AppSettings } from '../types';
+import type { AnalysisMode, ProfileId } from '../types';
 
 interface Props {
   videoRef: RefObject<HTMLVideoElement>;
   ready: boolean;
   error: string | null;
   torch: { supported: boolean; on: boolean };
-  settings: AppSettings;
+  profile: ProfileId;
+  analysisMode: AnalysisMode;
   canRepeat: boolean;
   onToggleTorch: () => void;
   onChangeFacing: () => void;
@@ -14,6 +15,7 @@ interface Props {
   onRepeat: () => void;
   onCapture: () => void;
   onVideoReady: () => void;
+  onProfile: (next: ProfileId) => void;
 }
 
 /** Режим А: видоискатель, профиль, «Повторить» и «Кадр». */
@@ -22,14 +24,16 @@ export function CameraLiveView({
   ready,
   error,
   torch,
-  settings,
+  profile,
+  analysisMode,
   canRepeat,
   onToggleTorch,
   onChangeFacing,
   onRetry,
   onRepeat,
   onCapture,
-  onVideoReady
+  onVideoReady,
+  onProfile
 }: Props) {
   return (
     <>
@@ -81,10 +85,23 @@ export function CameraLiveView({
         </div>
 
         <div class="camera-profile" role="group" aria-label="Профиль разбора">
-          <span class="profile-chip active">
-            {settings.analysisMode === 'collage' ? 'Коллаж' : 'По отдельности'}
-          </span>
-          <span class="hint">Профиль выбирается на карточке разбора (этап M3)</span>
+          <button
+            type="button"
+            class={`profile-chip ${profile === 'universal' ? 'active' : ''}`}
+            aria-pressed={profile === 'universal'}
+            onClick={() => onProfile('universal')}
+          >
+            Универсальный
+          </button>
+          <button
+            type="button"
+            class={`profile-chip ${profile === 'radio' ? 'active' : ''}`}
+            aria-pressed={profile === 'radio'}
+            onClick={() => onProfile('radio')}
+          >
+            Радио
+          </button>
+          <span class="profile-mode">{analysisMode === 'collage' ? 'коллаж' : 'по одному'}</span>
         </div>
 
         <div class="camera-controls">

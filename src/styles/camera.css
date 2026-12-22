@@ -86,18 +86,60 @@
 .profile-chip {
   display: inline-flex;
   align-items: center;
-  min-height: 32px;
-  padding: 0.2rem 0.7rem;
+  justify-content: center;
+  min-height: 40px;
+  padding: 0.2rem 0.6rem;
   border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
   background: var(--surface-2);
   color: var(--muted);
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   font-weight: 600;
-  flex-shrink: 0;
+  font-family: inherit;
+  flex: 1 1 0;
+  min-width: 0;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .profile-chip.active {
   background: rgba(79, 140, 255, 0.18);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.profile-mode {
+  flex: 0 0 auto;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.segmented {
+  display: flex;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.segmented-item {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: var(--touch-min);
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.segmented-item.active {
+  background: rgba(79, 140, 255, 0.18);
+  border-color: var(--accent);
   color: var(--accent);
 }
 
@@ -269,9 +311,12 @@ body.camera-frames .bottom-nav {
   display: none;
 }
 
-/* Тост — только текстовое уведомление, поэтому тапы сквозь него должны
-   доходить до кнопок под ним. Блокировка указателя переехала на сами тосты. */
-body.camera-frames .toast-stack {
-  top: calc(60px + env(safe-area-inset-top));
-  pointer-events: none;
+/* В узком режиме рамок иконки в шапке могут не влезть — позволяем перенос. */
+@media (max-width: 340px) {
+  .camera-tools {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
 }
+
+/* Отступ тостов от шапки задан один раз в base.css. */

@@ -320,7 +320,9 @@ textarea:focus {
 
 .toast-stack {
   position: fixed;
-  top: calc(var(--space-2) + env(safe-area-inset-top));
+  /* Высоту шапки измеряет App и кладёт в --toast-top: тост не должен
+     накрывать кнопку «Назад», а при шрифте 130% шапка выше. */
+  top: var(--toast-top, 56px);
   left: var(--space-3);
   right: var(--space-3);
   display: flex;

@@ -9,6 +9,7 @@ import type {
   TokenUsage
 } from '../types';
 import { db } from './db';
+import { DEFAULT_PROMPTS, buildAnalyzeUserText } from './prompts';
 
 const DEFAULT_TIMEOUT_MS = 60_000;
 
@@ -230,6 +231,8 @@ export interface ChatRequestOptions {
   temperature: number;
   jsonMode?: boolean;
   maxCompletionLimit?: number | null;
+  /** Сколько предметов ждём в ответе — нужно Mock'у и разбору (ТЗ §9.1). */
+  expectedItems?: number;
 }
 
 export async function chatCompletions(
@@ -240,7 +243,7 @@ export async function chatCompletions(
     const content =
       options.profile === 'qa'
         ? 'Это ответ в режиме Mock. В реальном режиме я коротко отвечу голосом по твоему вопросу.'
-        : buildMockAnalysisJson(options.profile, 1);
+        : buildMockAnalysisJson(options.profile, options.expectedItems ?? 1);
     const result: GatewayChatResult = {
       content,
       usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
@@ -351,6 +354,69 @@ export async function chatCompletions(
     });
     throw err;
   }
+}
+
+export interface AnalyzeImage {
+  /** data URL вида data:image/jpeg;base64,... (способ подтверждён спайкой M0). */
+  dataUrl: string;
+  mimeType: string;
+}
+
+/** Лимиты max_tokens по профилям (ТЗ §9.3): на весь ответ, с учётом числа предметов. */
+export function analyzeMaxTokens(profile: ProfileId, count: number): number {
+  const n = Math.max(1, count);
+  if (profile === 'radio') return Math.min(3500, 900 * n);
+  return Math.max(1200, Math.min(3000, 700 * n));
+}
+
+/** Blob → data URL без обращений к сети. */
+export function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onerror = () => reject(new Error('Не удалось прочитать изображение'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+/**
+ * Разбор изображения: один вызов chat/completions с картинкой и шаблоном
+ * вопроса (ТЗ §9.2). Схема сообщения — [{type:"text"}, {type:"image_url"}].
+ */
+export async function analyzeImage(
+  settings: AppSettings,
+  params: {
+    profile: ProfileId;
+    image: AnalyzeImage;
+    count: number;
+    question?: string;
+    model?: string;
+  }
+): Promise<GatewayChatResult> {
+  const model = (params.model ?? settings.models[params.profile] ?? '').trim() ||
+    settings.models.universal.trim();
+  const systemPrompt = settings.prompts[params.profile] || DEFAULT_PROMPTS[params.profile];
+  const userText = buildAnalyzeUserText(params.count, params.question);
+
+  return chatCompletions(settings, {
+    kind: 'analyze',
+    profile: params.profile,
+    model,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: userText },
+          { type: 'image_url', image_url: { url: params.image.dataUrl } }
+        ]
+      }
+    ],
+    maxTokens: analyzeMaxTokens(params.profile, params.count),
+    temperature: 0.2,
+    jsonMode: true,
+    expectedItems: params.count
+  });
 }
 
 export async function testConnection(

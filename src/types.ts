@@ -48,6 +48,9 @@ export interface ItemAnalysis {
   confidence: number | null;
   verdict: Verdict | null;
   createdAt: number;
+  /** Ответ модели не по схеме — карточка показывает баннер и сырой текст (ТЗ §9.4). */
+  partial?: boolean;
+  issues?: string[];
 }
 
 export interface RepairPart {
@@ -236,6 +239,14 @@ export interface FrozenShot {
   height: number;
 }
 
+/** Кроп, готовый к разбору: фото в базе + пиксели для сборки коллажа. */
+export interface ReadyCrop {
+  photoId: string;
+  bitmap: ImageBitmap;
+  width: number;
+  height: number;
+}
+
 export interface CropResult {
   id: string;
   frameId: string;
@@ -254,6 +265,38 @@ export interface LastBatch {
   createdAt: number;
 }
 
+/** Ячейка коллажа в пикселях итогового изображения. */
+export interface CollageSlot {
+  index: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface CollageLayout {
+  count: number;
+  cols: number;
+  rows: number;
+  cell: number;
+  width: number;
+  height: number;
+  slots: CollageSlot[];
+}
+
+/** Итог одного прогона разбора: что отправили и что получили. */
+export interface ScanOutcome {
+  batchId: string;
+  items: Item[];
+  partial: boolean;
+  issues: string[];
+  raw: string;
+  latencyMs: number;
+  model: string;
+  mode: AnalysisMode;
+  profile: ProfileId;
+  error: string | null;
+}
 export type RouteName = 'camera' | 'journal' | 'gateway' | 'settings' | 'item';
 
 export interface Route {

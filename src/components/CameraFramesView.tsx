@@ -1,4 +1,4 @@
-import type { CameraFrame, CropResult, FrozenShot } from '../types';
+import type { AnalysisMode, CameraFrame, FrozenShot } from '../types';
 import { FrameCanvas } from './FrameCanvas';
 
 interface Props {
@@ -6,16 +6,16 @@ interface Props {
   frames: CameraFrame[];
   selectedId: string | null;
   maxFrames: number;
-  crops: CropResult[];
   working: boolean;
+  analysisMode: AnalysisMode;
   selectedLabel: string;
   onFramesChange: (next: CameraFrame[]) => void;
   onSelect: (id: string | null) => void;
   onDeleteFrame: () => void;
   onRestart: () => void;
-  onMakeCrops: () => void;
+  onAnalysisMode: (next: AnalysisMode) => void;
+  onScan: () => void;
   onLive: () => void;
-  onBackToFrames: () => void;
   onLimitReached: () => void;
   onTooSmall: () => void;
 }
@@ -26,20 +26,21 @@ export function CameraFramesView({
   frames,
   selectedId,
   maxFrames,
-  crops,
   working,
+  analysisMode,
   selectedLabel,
   onFramesChange,
   onSelect,
   onDeleteFrame,
   onRestart,
-  onMakeCrops,
+  onAnalysisMode,
+  onScan,
   onLive,
-  onBackToFrames,
   onLimitReached,
   onTooSmall
 }: Props) {
   const counter = frames.length;
+  const canScan = counter > 0 && !working;
   return (
     <>
       <header class="screen-header">
@@ -70,61 +71,50 @@ export function CameraFramesView({
         </div>
 
         <div class="camera-panel">
-          {crops.length === 0 ? (
-            <>
-              <p class="hint">
-                Проведи пальцем по предмету — появится рамка. Рамку можно двигать и тянуть за
-                угол.
-              </p>
-              <div class="camera-panel-row">
-                <button type="button" class="btn" onClick={onDeleteFrame}>
-                  Удалить рамку
-                </button>
-                <button type="button" class="btn" onClick={onRestart}>
-                  Заново
-                </button>
-              </div>
-              <div class="camera-panel-row">
-                <button type="button" class="btn" onClick={onLive}>
-                  Отмена
-                </button>
-                <button
-                  type="button"
-                  class="btn primary"
-                  disabled={counter === 0 || working}
-                  onClick={onMakeCrops}
-                >
-                  {working ? 'Режу…' : `Сделать кропы (${counter})`}
-                </button>
-              </div>
-            </>
-          ) : (
-            <>
-              <p class="hint">
-                Кропы сохранены на телефоне. Разбор и карточки предметов — следующий этап
-                (M3).
-              </p>
-              <div class="crop-strip">
-                {crops.map((crop, index) => (
-                  <figure class="crop-thumb" key={crop.id}>
-                    <img src={crop.url} alt={`Кроп ${index + 1}`} />
-                    <figcaption>
-                      {index + 1} · {crop.width}×{crop.height} ·{' '}
-                      {(crop.sizeBytes / 1024).toFixed(0)} КБ
-                    </figcaption>
-                  </figure>
-                ))}
-              </div>
-              <div class="camera-panel-row">
-                <button type="button" class="btn" onClick={onBackToFrames}>
-                  Поправить рамки
-                </button>
-                <button type="button" class="btn primary" onClick={onLive}>
-                  Готово
-                </button>
-              </div>
-            </>
+          <p class="hint">
+            {counter === 0
+              ? 'Проведи пальцем по предмету — появится рамка. Рамку можно двигать и тянуть за угол.'
+              : 'Рамки можно двигать и тянуть за угол. Мелкие клейма снимай отдельным кропом.'}
+          </p>
+
+          <div class="camera-panel-row">
+            <button type="button" class="btn" onClick={onDeleteFrame}>
+              Удалить рамку
+            </button>
+            <button type="button" class="btn" onClick={onRestart}>
+              Заново
+            </button>
+          </div>
+
+          {counter >= 2 && (
+            <div class="segmented" role="group" aria-label="Режим разбора">
+              <button
+                type="button"
+                class={`segmented-item ${analysisMode === 'collage' ? 'active' : ''}`}
+                aria-pressed={analysisMode === 'collage'}
+                onClick={() => onAnalysisMode('collage')}
+              >
+                Коллаж
+              </button>
+              <button
+                type="button"
+                class={`segmented-item ${analysisMode === 'single' ? 'active' : ''}`}
+                aria-pressed={analysisMode === 'single'}
+                onClick={() => onAnalysisMode('single')}
+              >
+                По отдельности
+              </button>
+            </div>
           )}
+
+          <div class="camera-panel-row">
+            <button type="button" class="btn" disabled={working} onClick={onLive}>
+              Отмена
+            </button>
+            <button type="button" class="btn primary" disabled={!canScan} onClick={onScan}>
+              {working ? 'Разбираю…' : `Разобрать (${counter})`}
+            </button>
+          </div>
           {selectedLabel && <p class="hint">{selectedLabel}</p>}
         </div>
       </div>
