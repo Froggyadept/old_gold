@@ -153,6 +153,8 @@ input[type="text"],
 input[type="password"],
 input[type="url"],
 input[type="number"],
+input[type="date"],
+input[type="search"],
 select,
 textarea {
   width: 100%;
@@ -446,6 +448,33 @@ textarea:focus {
   flex-shrink: 0;
   color: var(--accent);
   font-size: 0.72rem;
+}
+
+/* Выбор файла (импорт журнала): нативный input мал для пальца,
+   поэтому делаем его крупной кнопкой на всю ширину. */
+input[type="file"] {
+  width: 100%;
+  min-height: var(--touch-min);
+  padding: 0.55rem;
+  font-size: 0.85rem;
+  font-family: inherit;
+  color: var(--muted);
+  background: var(--surface-2);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+}
+
+input[type="file"]::file-selector-button {
+  min-height: 36px;
+  margin-right: var(--space-2);
+  padding: 0.4rem 0.8rem;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: rgba(79, 140, 255, 0.16);
+  color: var(--text);
+  font-family: inherit;
+  font-weight: 600;
+  cursor: pointer;
 }
 
 @media (prefers-reduced-motion: reduce) {

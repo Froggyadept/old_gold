@@ -1,9 +1,18 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { AppSettings, GatewayModelInfo, ProfileId } from '../types';
 import { DEFAULT_PROMPTS } from '../lib/prompts';
 import { fetchModels, testConnection } from '../lib/gateway';
 import { estimateScanCost, formatPricePer1m, formatScanCost, isExpensive } from '../lib/pricing';
-import { loadLastGatewayError, type LastGatewayError } from '../lib/db';
+import {
+  clearOldScans,
+  countOldScans,
+  estimateStorage,
+  loadLastGatewayError,
+  type LastGatewayError,
+  type StorageReport
+} from '../lib/db';
+import { SCAN_MAX_AGE_DAYS } from '../lib/journal';
+import { clearJournal, exportJournal, importJournal } from '../lib/backup';
 import {
   cancelSpeech,
   onVoicesChanged,
@@ -21,6 +30,12 @@ interface Props {
 }
 
 type ModelTarget = ProfileId | 'qa';
+
+function formatMb(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 МБ';
+  const mb = bytes / 1048576;
+  return mb >= 100 ? `${Math.round(mb)} МБ` : `${mb.toFixed(1)} МБ`;
+}
 
 /** Строка цены под названием модели: за 1M токенов и оценка одного разбора. */
 function ModelPrice({ model, usdToRub }: { model: GatewayModelInfo; usdToRub: number }) {
@@ -46,9 +61,17 @@ export function SettingsScreen({ settings, onSave, onToast, onCheckUpdate }: Pro
   const [targetSlot, setTargetSlot] = useState<ModelTarget>('universal');
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<string>('');
-  const [storageInfo, setStorageInfo] = useState<string>('Замеряю…');
+  const [storage, setStorage] = useState<StorageReport | null>(null);
   const [lastError, setLastError] = useState<LastGatewayError | null>(null);
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [includeApiKey, setIncludeApiKey] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [importNote, setImportNote] = useState('');
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const [oldScans, setOldScans] = useState(0);
+  const fileInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let alive = true;
@@ -88,24 +111,109 @@ export function SettingsScreen({ settings, onSave, onToast, onCheckUpdate }: Pro
 
   useEffect(() => {
     let alive = true;
-    (async () => {
-      try {
-        if (navigator.storage?.estimate) {
-          const est = await navigator.storage.estimate();
-          const used = ((est.usage ?? 0) / 1048576).toFixed(1);
-          const quota = ((est.quota ?? 0) / 1048576).toFixed(0);
-          if (alive) setStorageInfo(`${used} МБ из ${quota} МБ`);
-          return;
-        }
-      } catch {
-        // Игнорируем ошибку оценки хранилища
-      }
-      if (alive) setStorageInfo('Недоступно в этом браузере');
-    })();
+    const refreshStorage = async () => {
+      const report = await estimateStorage();
+      const scans = await countOldScans(SCAN_MAX_AGE_DAYS * 86_400_000);
+      if (!alive) return;
+      setStorage(report);
+      setOldScans(scans);
+    };
+    void refreshStorage();
     return () => {
       alive = false;
     };
   }, []);
+
+  const handleExport = async () => {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const result = await exportJournal(settings, includeApiKey);
+      onToast(
+        `Файл ${result.fileName}: карточек ${result.items}, фото ${result.photos}, ${formatMb(
+          result.bytes
+        )}`,
+        'ok'
+      );
+      onToast(
+        includeApiKey
+          ? 'Внимание: в файле лежит API-ключ — храни его отдельно от фото'
+          : 'API-ключ в файл не попал',
+        includeApiKey ? 'err' : 'info'
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? `Экспорт не удался: ${err.message}` : 'Экспорт не удался', 'err');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleImportFile = async (file: File) => {
+    setImporting(true);
+    setImportNote('');
+    try {
+      const text = await file.text();
+      const result = await importJournal(text, settings);
+      if (!result.ok) {
+        setImportNote(result.error);
+        onToast(result.error, 'err');
+        return;
+      }
+      const { summary } = result;
+      if (result.settingsApply) onSave(result.nextSettings);
+      const note = [
+        `Новых карточек: ${summary.itemsAdded}`,
+        `обновлено: ${summary.itemsUpdated}`,
+        `пропущено (уже есть свежее): ${summary.itemsSkipped}`,
+        `фото добавлено: ${summary.photosAdded}`,
+        summary.settingsRestored ? 'настройки восстановлены' : 'настроек в файле нет'
+      ].join(' · ');
+      setImportNote(note);
+      onToast(`Импорт прошёл: в журнале ${result.totalItems}`, 'ok');
+      if (summary.apiKeyRestored) onToast('API-ключ восстановлен из файла', 'info');
+      const report = await estimateStorage();
+      setStorage(report);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Не удалось прочитать файл';
+      setImportNote(message);
+      onToast(message, 'err');
+    } finally {
+      setImporting(false);
+      if (fileInput.current) fileInput.current.value = '';
+    }
+  };
+
+  const handleClearScans = async () => {
+    if (clearing) return;
+    setClearing(true);
+    try {
+      const removed = await clearOldScans(SCAN_MAX_AGE_DAYS * 86_400_000);
+      setOldScans(await countOldScans(SCAN_MAX_AGE_DAYS * 86_400_000));
+      setStorage(await estimateStorage());
+      onToast(
+        removed.items === 0
+          ? 'Старых сканов не нашлось'
+          : `Удалено сканов: ${removed.items}, фото: ${removed.photos}`,
+        'ok'
+      );
+    } finally {
+      setClearing(false);
+    }
+  };
+
+  const handleClearAll = async () => {
+    if (clearing) return;
+    setClearing(true);
+    try {
+      const removed = await clearJournal();
+      setConfirmClear(false);
+      setOldScans(0);
+      setStorage(await estimateStorage());
+      onToast(`Журнал очищен: карточек ${removed.items}, фото ${removed.photos}`, 'ok');
+    } finally {
+      setClearing(false);
+    }
+  };
 
   const filteredModels = useMemo(() => {
     const q = modelFilter.trim().toLowerCase();
@@ -541,12 +649,124 @@ export function SettingsScreen({ settings, onSave, onToast, onCheckUpdate }: Pro
 
         <details class="accordion">
           <summary>
-            <span>Данные и о приложении</span>
-            <span class="badge">v0.1.0</span>
+            <span>Данные: экспорт, импорт, место</span>
+            <span class="badge">
+              {storage ? formatMb(storage.usageBytes) : '…'}
+              {storage?.persisted ? ' · постоянно' : ''}
+            </span>
           </summary>
           <div class="accordion-body">
-            <p class="hint">Занято в браузере: {storageInfo}</p>
-            <p class="hint">Экспорт и импорт журнала добавятся на этапе M5.</p>
+            <p class="hint">
+              Занято журналом и фото:{' '}
+              {storage
+                ? `${formatMb(storage.usageBytes)} из ${formatMb(storage.quotaBytes)} — браузер разрешил столько`
+                : 'замеряю…'}
+              {storage?.persisted
+                ? '. Хранилище постоянное: браузер не вычистит данные сам.'
+                : '. Хранилище пока не постоянное: сделай экспорт, чтобы не потерять карточки.'}
+            </p>
+            {storage?.warn && (
+              <p class="hint">
+                Больше 200 МБ — пора сделать экспорт и удалить лишние сканы.
+              </p>
+            )}
+
+            <div class="field-group">
+              <span class="field-group-title">Экспорт журнала</span>
+              <p class="hint">
+                Один JSON: карточки, фото и настройки. Ключ API по умолчанию НЕ попадает —
+                включи галочку, только если хранишь файл в надёжном месте.
+              </p>
+              <label class="field-inline">
+                <span>Включить ключ API в файл</span>
+                <input
+                  type="checkbox"
+                  checked={includeApiKey}
+                  onChange={(e) => setIncludeApiKey(e.currentTarget.checked)}
+                />
+              </label>
+              <button
+                type="button"
+                class="btn primary"
+                disabled={exporting}
+                onClick={() => void handleExport()}
+              >
+                {exporting ? 'Собираю файл…' : 'Скачать экспорт'}
+              </button>
+            </div>
+
+            <div class="field-group">
+              <span class="field-group-title">Импорт</span>
+              <p class="hint">
+                Слияние по id карточки: побеждает более свежая правка. Текущий журнал не
+                стирается — недостающие карточки и фото добавятся.
+              </p>
+              <input
+                ref={fileInput}
+                type="file"
+                accept="application/json,.json"
+                aria-label="Файл экспорта «Скопа»"
+                disabled={importing}
+                onChange={(e) => {
+                  const file = e.currentTarget.files?.[0];
+                  if (file) void handleImportFile(file);
+                }}
+              />
+              {importNote && <p class="hint">{importing ? 'Импортирую…' : importNote}</p>}
+            </div>
+
+            <div class="field-group">
+              <span class="field-group-title">Очистка</span>
+              <button
+                type="button"
+                class="btn"
+                disabled={clearing || oldScans === 0}
+                onClick={() => void handleClearScans()}
+              >
+                {oldScans === 0
+                  ? `Сканов старше ${SCAN_MAX_AGE_DAYS} дней нет`
+                  : `Очистить сканы старше ${SCAN_MAX_AGE_DAYS} дней (${oldScans})`}
+              </button>
+              {!confirmClear ? (
+                <button
+                  type="button"
+                  class="btn danger"
+                  disabled={clearing}
+                  onClick={() => setConfirmClear(true)}
+                >
+                  Очистить журнал целиком
+                </button>
+              ) : (
+                <div class="card partial-banner">
+                  <strong>Удалить все карточки и фото?</strong>
+                  <p class="hint">
+                    Настройки и записи вызовов останутся. Без экспорта карточки не вернуть.
+                  </p>
+                  <div class="camera-panel-row">
+                    <button
+                      type="button"
+                      class="btn"
+                      disabled={clearing}
+                      onClick={() => setConfirmClear(false)}
+                    >
+                      Отмена
+                    </button>
+                    <button
+                      type="button"
+                      class="btn danger"
+                      disabled={clearing}
+                      onClick={() => void handleClearAll()}
+                    >
+                      {clearing ? 'Чищу…' : 'Удалить всё'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <p class="hint">
+              Версия 0.1.0 · этап M5. Обновления приходят через «Проверить обновление».
+            </p>
             <button type="button" class="btn" onClick={onCheckUpdate}>
               Проверить обновление
             </button>

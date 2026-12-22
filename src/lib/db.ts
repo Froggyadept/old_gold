@@ -148,7 +148,8 @@ export async function loadLastGatewayError(): Promise<LastGatewayError | null> {
   }
 }
 
-export async function ensurePersistentStorage(): Promise<boolean> {  try {
+export async function ensurePersistentStorage(): Promise<boolean> {
+  try {
     if (navigator.storage?.persist) {
       return await navigator.storage.persist();
     }
@@ -156,4 +157,73 @@ export async function ensurePersistentStorage(): Promise<boolean> {  try {
     return false;
   }
   return false;
+}
+
+/** Уже выданное браузером «постоянное» хранилище (без повторного запроса). */
+export async function isStoragePersisted(): Promise<boolean> {
+  try {
+    return (await navigator.storage?.persisted?.()) ?? false;
+  } catch {
+    return false;
+  }
+}
+
+export interface StorageReport {
+  usageBytes: number;
+  quotaBytes: number;
+  persisted: boolean;
+  /** Предупреждение (ТЗ §6): больше 200 МБ — пора сделать экспорт. */
+  warn: boolean;
+}
+
+export const STORAGE_WARN_BYTES = 200 * 1024 * 1024;
+
+export async function estimateStorage(): Promise<StorageReport> {
+  let usageBytes = 0;
+  let quotaBytes = 0;
+  try {
+    const est = await navigator.storage?.estimate?.();
+    usageBytes = est?.usage ?? 0;
+    quotaBytes = est?.quota ?? 0;
+  } catch {
+    // Оценка недоступна — считаем неизвестной, но не ломаем экран
+  }
+  const persisted = await isStoragePersisted();
+  return { usageBytes, quotaBytes, persisted, warn: usageBytes > STORAGE_WARN_BYTES };
+}
+
+/**
+ * «Очистить сканы старше N дней» (ТЗ §6, §7.4).
+ * Сканы старее срока удаляются вместе с фото, если фото не нужны
+ * другим карточкам. Возвращает счётчики для тоста.
+ */
+export async function clearOldScans(
+  olderThanMs: number
+): Promise<{ items: number; photos: number }> {
+  const all = await db.items.toArray();
+  const cutoff = Date.now() - olderThanMs;
+  const victims = all.filter((item) => item.status === 'скан' && item.createdAt < cutoff);
+  if (victims.length === 0) return { items: 0, photos: 0 };
+
+  const keep = all.filter((item) => !victims.includes(item));
+  const keepPhotoIds = new Set<string>();
+  for (const item of keep) for (const id of item.photoIds ?? []) keepPhotoIds.add(id);
+
+  const victimPhotoIds = new Set<string>();
+  for (const item of victims) for (const id of item.photoIds ?? []) victimPhotoIds.add(id);
+  const removable = [...victimPhotoIds].filter((id) => !keepPhotoIds.has(id));
+
+  await db.transaction('rw', db.items, db.photos, async () => {
+    await db.items.bulkDelete(victims.map((item) => item.id));
+    if (removable.length > 0) await db.photos.bulkDelete(removable);
+  });
+
+  return { items: victims.length, photos: removable.length };
+}
+
+/** Сколько карточек попало бы под «Очистить сканы» — для подписи на кнопке. */
+export async function countOldScans(olderThanMs: number): Promise<number> {
+  const all = await db.items.toArray();
+  const cutoff = Date.now() - olderThanMs;
+  return all.filter((item) => item.status === 'скан' && item.createdAt < cutoff).length;
 }

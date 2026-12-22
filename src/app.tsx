@@ -129,7 +129,7 @@ export function App() {
         ) : route.name === 'camera' ? (
           <CameraScreen settings={settings} onToast={pushToast} />
         ) : route.name === 'journal' ? (
-          <JournalScreen />
+          <JournalScreen onToast={pushToast} />
         ) : route.name === 'gateway' ? (
           <GatewayScreen />
         ) : route.name === 'settings' ? (

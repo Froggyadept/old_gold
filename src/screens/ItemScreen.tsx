@@ -7,6 +7,7 @@ import { buildItemSpeech, takeResultSpeech } from '../lib/voice';
 import { usePtt } from '../components/usePtt';
 import { VoiceDock } from '../components/VoiceDock';
 import { ItemFields, ItemLists, asString } from '../components/ItemDetails';
+import { ItemJournalFields } from '../components/ItemJournalFields';
 import { navigate } from '../router';
 
 interface Props {
@@ -266,6 +267,8 @@ export function ItemScreen({ itemId, settings, onToast, onSave }: Props) {
             </div>
           </div>
         )}
+
+        <ItemJournalFields item={item} onSaved={(updated) => setItem(updated)} />
 
         {parsed ? (
           <>
