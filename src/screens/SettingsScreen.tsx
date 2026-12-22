@@ -202,25 +202,26 @@ export function SettingsScreen({ settings, onSave, onToast, onCheckUpdate }: Pro
               />
             </label>
 
-            <div class="row">
+            <label class="field">
+              <span class="field-label">Куда назначить выбранную модель</span>
               <select
-                aria-label="Слот для выбора модели"
                 value={targetSlot}
                 onChange={(e) => setTargetSlot(e.currentTarget.value as ModelTarget)}
               >
-                <option value="universal">Назначить в: Универсальный</option>
-                <option value="radio">Назначить в: Радио</option>
-                <option value="qa">Назначить в: Вопросы (qa)</option>
+                <option value="universal">Универсальный</option>
+                <option value="radio">Радио</option>
+                <option value="qa">Вопросы (qa)</option>
               </select>
-              <button
-                type="button"
-                class="btn"
-                disabled={loadingModels}
-                onClick={handleLoadModels}
-              >
-                {loadingModels ? 'Загрузка…' : 'Загрузить список'}
-              </button>
-            </div>
+            </label>
+
+            <button
+              type="button"
+              class="btn"
+              disabled={loadingModels}
+              onClick={handleLoadModels}
+            >
+              {loadingModels ? 'Загрузка…' : 'Загрузить список моделей'}
+            </button>
 
             {models.length > 0 && (
               <>

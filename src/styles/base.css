@@ -20,9 +20,13 @@ body,
   -webkit-tap-highlight-color: transparent;
 }
 
+/* Трек 1fr в grid по умолчанию не может ужаться меньше своего содержимого
+   (неявный минимум = auto). Из-за этого невысокие карточки распирали трек,
+   контент вылезал за экран, а прокручивать было нечего.
+   minmax(0, 1fr) разрешает треку ужаться — и скролл начинает работать. */
 .app-shell {
   display: grid;
-  grid-template-rows: 1fr auto;
+  grid-template-rows: minmax(0, 1fr) auto;
   height: 100dvh;
   width: 100%;
   overflow: hidden;
@@ -30,7 +34,7 @@ body,
 
 .screen {
   display: grid;
-  grid-template-rows: auto 1fr;
+  grid-template-rows: auto minmax(0, 1fr);
   min-height: 0;
   min-width: 0;
   overflow: hidden;
@@ -57,6 +61,13 @@ body,
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+}
+
+/* Блоки в колонке обязаны сохранять свою естественную высоту.
+   Иначе flex-усадка ужимает раскрытый <details> и контент обрезается
+   его собственным overflow: hidden — а прокручивать нечего. */
+.screen-content > * {
+  flex: 0 0 auto;
 }
 
 .screen-content {
@@ -181,8 +192,16 @@ textarea:focus {
   min-width: 0;
 }
 
+/* Узкий ряд: на телефоне 360px кнопка не должна сжиматься в «Глаз» на полширины,
+   а поле ввода — в нитку. Перенос разрешён на очень узких экранах. */
 .row.nowrap {
   flex-wrap: nowrap;
+}
+
+@media (max-width: 340px) {
+  .row.nowrap {
+    flex-wrap: wrap;
+  }
 }
 
 .row .shrink {
@@ -336,12 +355,16 @@ textarea:focus {
   font-size: 0.85rem;
 }
 
+/* Каталог из сотен моделей не должен тонуть в собственном вложенном скролле:
+   высокий список, но ограничен рамками экрана. */
 .models-list {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-  max-height: 15rem;
+  max-height: min(60dvh, 30rem);
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 
 .model-row {
